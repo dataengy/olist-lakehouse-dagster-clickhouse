@@ -1,0 +1,28 @@
+[project]
+name = "olist-lakehouse-dagster-clickhouse"
+version = "0.1.0"
+description = "Olist lakehouse on Dagster + ClickHouse: stack adaptation of olist-lakehouse-core"
+requires-python = ">=3.11"
+dependencies = [
+    "olist-core",
+    "dagster",
+    "dagster-webserver",
+    "dagster-dbt",
+    "dbt-clickhouse",
+    "dbt-core<2",  # 2.0 is still a release candidate and the resolver picks it when unconstrained
+    "clickhouse-connect",
+    "pyyaml",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+olist-core = { path = "core", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
