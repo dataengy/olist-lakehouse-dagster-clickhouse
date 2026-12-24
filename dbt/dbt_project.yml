@@ -1,0 +1,11 @@
+name: olist_dagster_clickhouse
+version: "0.1.0"
+config-version: 2
+profile: olist
+
+# Models come from the core package (packages.yml); only ClickHouse-specific settings live here.
+models:
+  olist_core:
+    marts:
+      fct_orders:
+        +order_by: order_id
