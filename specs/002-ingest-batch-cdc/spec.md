@@ -27,7 +27,8 @@ look for files by hand.
 Acceptance:
 - Given an empty data folder, when I run the pipeline, then the nine files are in `OLIST_DATA_DIR` and their rows
   are in the source database.
-- Given files that are already there, when I run it again, then nothing is downloaded and no row changes.
+- Given files that are already there, when I run it again, then nothing is downloaded, no row of a table with a key
+  changes, and `geolocation`, which has no key, is reloaded with the same rows.
 
 ### S2 — Batch load from the source (P1)
 
@@ -59,7 +60,8 @@ Acceptance:
 - **FR-001** The dataset is downloaded into `OLIST_DATA_DIR`, outside git. A folder filled by hand works as well.
 - **FR-002** The tables of the source database are built from the contract of the shared core, with its keys and
   required columns. The contract stays the only description of the schema.
-- **FR-003** Loading the same files again changes no row.
+- **FR-003** Loading the same files again changes no row of a table with a key. A table without a key (`geolocation`)
+  is replaced completely and holds the same rows afterwards.
 - **FR-004** The interface of the raw layer does not change: names, columns, optional columns, and text exactly as in
   the file, including values that hold only spaces.
 - **FR-005** The stream carries inserts, updates and deletes. A table without a key (`geolocation`) is loaded by batch only.
@@ -82,7 +84,7 @@ Acceptance:
 - [NEEDS CLARIFICATION: The transport of changes. Default: a broker with the Kafka API, because the README names Redpanda, and a connector that reads the Postgres log. Alternative: a loader without a broker.]
 - [NEEDS CLARIFICATION: What the stream carries. The parent's default is a replay of order events (question 5); this spec proposes the change log of the source database. Default for this setup: the change log.]
 - [NEEDS CLARIFICATION: The memory budget. The stream adds a broker, a connector and a second database (parent question 3).]
-- [NEEDS CLARIFICATION: What the licence of the dataset allows for an automatic download (parent question 2).]
+- [NEEDS CLARIFICATION: What the licence of the dataset, CC BY-NC-SA 4.0 according to Kaggle, allows for an automatic download (parent question 2).]
 
 ## Done when
 
