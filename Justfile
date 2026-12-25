@@ -7,7 +7,6 @@ set dotenv-load
 set dotenv-required
 set positional-arguments
 
-dagster_module := "olist_dagster.definitions"
 dagster_host := env("DAGSTER_HOST")
 dagster_port := env("DAGSTER_PORT")
 
@@ -51,12 +50,12 @@ index:
 run: dbt-prepare index
     docker compose up -d --wait
     uv run python -m webbrowser "file://$PWD/scripts/run/index.html"
-    uv run dagster dev -m {{ dagster_module }} -h {{ dagster_host }} -p {{ dagster_port }}
+    uv run dg dev --host {{ dagster_host }} --port {{ dagster_port }}
 
 # Весь конвейер без UI: сырые таблицы, затем модели dbt
 materialize: dbt-prepare
     docker compose up -d --wait
-    uv run dagster asset materialize -m {{ dagster_module }} --select '*'
+    uv run dg launch --assets '*'
 
 # Остановить ClickHouse (том с данными остаётся)
 stop:

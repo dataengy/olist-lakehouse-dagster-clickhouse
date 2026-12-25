@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "olist-core",
     "dagster",
+    "dagster-dg-cli",
     "dagster-webserver",
     "dagster-dbt",
     "dbt-clickhouse",
@@ -22,6 +23,13 @@ package = false
 
 [tool.uv.sources]
 olist-core = { path = "core", editable = true }
+
+[tool.dg]
+directory_type = "project"
+
+[tool.dg.project]
+root_module = "olist_dagster"
+code_location_target_module = "olist_dagster.definitions"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
