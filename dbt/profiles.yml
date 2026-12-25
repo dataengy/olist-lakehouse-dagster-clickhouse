@@ -10,3 +10,6 @@ olist:
       user: "{{ env_var('CLICKHOUSE_USER') }}"
       password: "{{ env_var('CLICKHOUSE_PASSWORD') }}"
       schema: "{{ env_var('CLICKHOUSE_DATABASE') }}"
+      # Standard SQL: a left join gives NULL for a missing row (ClickHouse would give 0 or an empty string).
+      custom_settings:
+        join_use_nulls: 1

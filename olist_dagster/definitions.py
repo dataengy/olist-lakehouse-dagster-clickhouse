@@ -52,7 +52,9 @@ def raw_asset(key: dg.AssetKey) -> dg.AssetsDefinition:
         )
         client.command(f"CREATE DATABASE IF NOT EXISTS `{database}`")
         client.command(create_table_sql(database, table, RAW_TYPES))  # full reload: the asset is idempotent
-        summary = insert_file(client, table.name, str(path), database=database)
+        # As landed: ClickHouse would otherwise trim unquoted fields, turning a blank-only value into NULL.
+        settings = {"input_format_csv_trim_whitespaces": 0}
+        summary = insert_file(client, table.name, str(path), database=database, settings=settings)
         return dg.MaterializeResult(metadata={"rows": summary.written_rows})
 
     return load

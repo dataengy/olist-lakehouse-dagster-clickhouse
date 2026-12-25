@@ -3,4 +3,5 @@ raw_types:
   string: String
   integer: Int64
   number: Decimal(18, 2)
+  f64: Float64
   timestamp: DateTime
