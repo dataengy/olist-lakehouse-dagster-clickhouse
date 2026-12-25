@@ -2,45 +2,92 @@
 
 # Runbook: deploying dagster-clickhouse
 
-*Not verified: nothing is deployable yet.* This page fixes the shape of the procedure and what
-must be known before the first deployment. A command appears here only after it was run.
-Target picture: [architecture](../architecture.md). Requirements: [spec 001](../../specs/001-dagster-clickhouse-deployment/spec.md).
+The deployment is local: ClickHouse in Docker Compose and Dagster as a process on the same machine.
+Picture: [architecture](../architecture.md). Requirements: [spec 001](../../specs/001-dagster-clickhouse-deployment/spec.md).
 
-## Before the first deployment
+## What was checked
 
-- [ ] The specification is approved and its plan is written.
-- [ ] The cost drivers below are reviewed.
-- [ ] The teardown command exists and was tried on an empty deployment.
+| Step | Evidence |
+|---|---|
+| Dependencies, `dbt deps`, `dbt parse`, tests | Run on 2026-12-25 for this page in a clean copy: 2 tests pass |
+| `make materialize` on the full dataset | Reported by the author of the code on 2026-12-25: 38 of 38 dbt nodes pass. *Not repeated* for this page |
+| Removal with the data volume | *Not verified* |
 
-## Prerequisites (expected)
+## Prerequisites
 
-- A container runtime with Compose, if the target is one machine (open).
-- `make` and `just`.
+- Docker with Compose, `git`, `make`, `just`, `uv`.
+- The nine CSV files of the Olist dataset in a folder outside the repository.
+- Free ports for ClickHouse (`CLICKHOUSE_HTTP_PORT`) and Dagster (`DAGSTER_PORT`).
 
-## Configuration (planned)
+## Configuration
 
-`make init` creates `.env` from `.env.template`. Every key is required; there are no defaults.
-Secrets stay outside the repository.
+`make init` creates `.env` from `.env.template`, gets the submodule `core/` and installs the dependencies.
+Every key is required; there are no defaults in the code. Two keys are empty in the template:
 
-## Deploy (planned)
+| Key | What to write |
+|---|---|
+| `OLIST_DATA_DIR` | The folder with the CSV files |
+| `CLICKHOUSE_PASSWORD` | Any non-empty local password |
 
-`make doctor` checks the prerequisites, `make run` deploys. The run generates and opens
-`scripts/run/index.html` with the service URLs.
+`.env` is ignored by git. `make doctor` checks the tools, the submodule, these two keys and the header of
+every CSV file against the contract of the core.
 
-## Verify (planned)
+## Start
 
-Every URL on the run page answers; the served datasets pass the shared data contracts.
+```bash
+make run
+```
 
-## Tear down (planned)
+It starts ClickHouse, writes and opens `scripts/run/index.html` with the links, and keeps the Dagster UI in
+the foreground. In the UI choose *Materialize all*. The same without the UI:
 
-One command removes everything the deployment created.
+```bash
+make materialize
+```
+
+A run replaces every raw table completely, so it can be repeated.
+
+## Verify
+
+Every raw asset shows the number of loaded rows in its metadata. The counts reported with the full run above:
+
+| Table | Rows |
+|---|---|
+| `orders` | 99,441 |
+| `order_items` | 112,650 |
+| `order_payments` | 103,886 |
+| `order_reviews` | 99,224 |
+| `customers` | 99,441 |
+| `products` | 32,951 |
+| `sellers` | 3,095 |
+| `geolocation` | 1,000,163 |
+| `product_category_name_translation` | 71 |
+
+The dbt assets run the tests of the core: the key of every model is unique and not empty.
+
+## Stop and remove
+
+`Ctrl+C` stops Dagster. `make stop` stops ClickHouse and keeps its data in the volume `clickhouse-data`.
+To delete the data too (*not verified*; there is no `make` target for it yet):
+
+```bash
+docker compose down --volumes
+```
+
+The CSV files are outside the repository and are not touched.
 
 ## Cost drivers
 
-- None beyond the machine if the target is local. If the target is a cluster or a cloud host, the cost drivers are listed here before the first deployment.
+None beyond the machine: nothing runs in a cloud.
 
 ## Troubleshooting
 
-Empty until the first deployment.
+| Symptom | Cause and fix |
+|---|---|
+| `make doctor` prints `[MISS]` for a key | The key is empty in `.env`; fill it |
+| `make doctor` prints `[MISS]` for the submodule | The clone was made without `--recurse-submodules`; run `make init` |
+| `header … does not match contract …` | A CSV file differs from the contract: another version of the dataset, or a file saved again by a spreadsheet. Take the published file |
+| Compose stops on a missing variable | A key of `docker-compose.yml` is empty in `.env`; the message names it |
+| A port is in use | Another service has it; change `CLICKHOUSE_HTTP_PORT` or `DAGSTER_PORT` in `.env` |
 
 **EN** | [RU](deploy.ru.md)
