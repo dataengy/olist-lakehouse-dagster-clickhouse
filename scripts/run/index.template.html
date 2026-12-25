@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Olist Lakehouse: Dagster + ClickHouse</title>
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; max-width: 44rem; margin: 2rem auto; padding: 0 1rem; }
+    code { background: #eee; padding: .1em .3em; }
+  </style>
+</head>
+<body>
+  <h1>Olist Lakehouse: Dagster + ClickHouse</h1>
+
+  <h2>Сервисы</h2>
+  <ul>
+    <li><a href="http://${DAGSTER_HOST}:${DAGSTER_PORT}">Dagster UI</a> — поднимается несколько секунд после <code>make run</code>.</li>
+    <li><a href="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_HTTP_PORT}/play?user=${CLICKHOUSE_USER}">ClickHouse SQL (play)</a> — пользователь <code>${CLICKHOUSE_USER}</code>, пароль из <code>.env</code>.</li>
+  </ul>
+
+  <h2>Что делать</h2>
+  <ol>
+    <li>В Dagster UI: Assets → <em>Materialize all</em>. Сначала загрузятся сырые таблицы (база <code>${OLIST_RAW_SCHEMA}</code>), затем модели dbt из ядра (база <code>${CLICKHOUSE_DATABASE}</code>).</li>
+    <li>В ClickHouse: <code>select order_status, count(*) from ${CLICKHOUSE_DATABASE}.fct_orders group by order_status</code>.</li>
+    <li>То же без UI: <code>make materialize</code>. Остановить ClickHouse: <code>make stop</code>.</li>
+  </ol>
+</body>
+</html>

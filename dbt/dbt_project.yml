@@ -1,0 +1,24 @@
+name: olist_dagster_clickhouse
+version: "0.1.0"
+config-version: 2
+profile: olist
+
+# Models come from the core package (packages.yml); only ClickHouse-specific settings live here.
+models:
+  olist_core:
+    # Stored in every view, so a left join gives NULL whoever queries it (see custom_settings in profiles.yml).
+    +query_settings:
+      join_use_nulls: 1
+    marts:
+      fct_orders:
+        +order_by: order_id
+      fct_order_items:
+        +order_by: [order_id, order_item_id]
+      fct_daily_revenue:
+        +order_by: purchase_date
+      dim_customers:
+        +order_by: customer_unique_id
+      dim_sellers:
+        +order_by: seller_id
+      dim_products:
+        +order_by: product_id

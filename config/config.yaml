@@ -1,0 +1,7 @@
+# Адаптация ядра к ClickHouse: логический тип контракта (ODCS) → тип колонки сырой таблицы.
+raw_types:
+  string: String
+  integer: Int64
+  number: Decimal(18, 2)
+  f64: Float64
+  timestamp: DateTime
