@@ -7,11 +7,12 @@ import dagster as dg
 from olist_core import load_contract
 from olist_dagster import verify
 from olist_dagster.ch import create_table_sql
-from olist_dagster.definitions import defs, stages_in_sync
+from olist_dagster.definitions import build_definitions, stages_in_sync
 from olist_dagster.settings import CONFIG, TABLES
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_TYPES = CONFIG["raw_types"]
+defs = build_definitions(full=True)
 
 
 def test_raw_table_ddl_follows_the_contract():
@@ -46,6 +47,16 @@ def test_every_contract_table_goes_through_postgres():
     keys = defs.resolve_asset_graph().get_all_asset_keys()
     for prefix in ("pg", "olist_raw"):
         assert {k.path[1] for k in keys if k.path[0] == prefix} == set(TABLES)
+
+
+def test_simple_mode_goes_from_the_files_to_clickhouse_and_the_dashboard():
+    graph = build_definitions(full=False).resolve_asset_graph()
+    keys = graph.get_all_asset_keys()
+    assert not any(k.path[0] in ("pg", "cdc_pipeline") for k in keys)
+    assert {k.path[1] for k in keys if k.path[0] == "olist_raw"} == set(TABLES)
+    assert graph.get(dg.AssetKey(["olist_raw", "orders"])).parent_keys == {dg.AssetKey("olist_csv")}
+    assert dg.AssetKey("fct_orders") in graph.get(dg.AssetKey("metabase_dashboard")).parent_keys
+    assert not graph.asset_check_keys & {stages_in_sync.check_key}
 
 
 def test_cdc_check_waits_for_the_raw_tables():

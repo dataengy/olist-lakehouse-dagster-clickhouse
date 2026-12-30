@@ -23,14 +23,17 @@ def read_env(path: Path) -> dict[str, str]:
 
 def shared_values(config: dict[str, str], secrets: dict[str, str]) -> dict[str, str]:
     """The .env keys that differ from the default setup. The ClickHouse user owns one database, so all schemas share it."""
+    clickhouse = urlsplit(secrets["SHARED_CH_HTTP_URL"])
     return {
-        "COMPOSE_PROFILES": "cdc",
+        "COMPOSE_PROFILES": "cdc,bi",
         "COMPOSE_FILE": COMPOSE_FILE,
         "OLIST_RAW_SCHEMA": secrets["SHARED_CH_DB"],
         "OLIST_CDC_SCHEMA": secrets["SHARED_CH_DB"],
         "CLICKHOUSE_DATABASE": secrets["SHARED_CH_DB"],
         "CLICKHOUSE_HOST": LOOPBACK,
         "CLICKHOUSE_HTTP_PORT": config["SHARED_CH_HTTP_PORT"],
+        "CLICKHOUSE_INTERNAL_HOST": clickhouse.hostname,
+        "CLICKHOUSE_INTERNAL_HTTP_PORT": str(clickhouse.port),
         "CLICKHOUSE_USER": secrets["SHARED_CH_USER"],
         "CLICKHOUSE_PASSWORD": secrets["SHARED_CH_PASSWORD"],
         "POSTGRES_HOST": LOOPBACK,

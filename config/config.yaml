@@ -27,6 +27,13 @@ clickhouse:
   mv_prefix: mv_cdc_
   consumer_group_prefix: clickhouse_olist_
 
+metabase:
+  database_name: Olist (ClickHouse)
+  site_name: Olist Lakehouse
+  site_locale: ru
+  dashboard_file: config/dashboard.yaml
+  timeout_s: 120
+
 cdc:
   connector_name: olist-postgres
   # сколько ждать запуска коннектора и пока CDC догонит Postgres

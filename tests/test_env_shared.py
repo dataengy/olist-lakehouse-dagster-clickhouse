@@ -16,6 +16,7 @@ SHARED_PG_URL=postgresql://proj:x@pg:5432/proj
 SHARED_CH_DB=proj
 SHARED_CH_USER=proj
 SHARED_CH_PASSWORD=ch-secret
+SHARED_CH_HTTP_URL=http://ch:8123
 """
 
 
@@ -35,7 +36,8 @@ def test_template_becomes_the_shared_variant(tmp_path, capsys):
     main(str(env), str(tmp_path), "proj")
     first = env.read_text(encoding="utf-8")
     result = values(env)
-    assert result["COMPOSE_PROFILES"] == "cdc"
+    assert result["COMPOSE_PROFILES"] == "cdc,bi"
+    assert (result["CLICKHOUSE_INTERNAL_HOST"], result["CLICKHOUSE_INTERNAL_HTTP_PORT"]) == ("ch", "8123")
     assert result["POSTGRES_PASSWORD"] == r"pg\1=secret"
     assert (result["POSTGRES_PORT"], result["POSTGRES_INTERNAL_PORT"]) == ("1111", "5432")
     assert {result[k] for k in ("OLIST_RAW_SCHEMA", "OLIST_CDC_SCHEMA", "CLICKHOUSE_DATABASE")} == {"proj"}

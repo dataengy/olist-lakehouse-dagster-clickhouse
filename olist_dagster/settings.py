@@ -18,3 +18,8 @@ def env(key: str) -> str:
     if not value:
         raise ValueError(f"{key} is not set: fill it in .env (see .env.template)")
     return value
+
+
+def through_postgres() -> bool:
+    """Full mode: the data goes through Postgres and the CDC stream. Without it the CSV files go straight to ClickHouse."""
+    return "cdc" in env("COMPOSE_PROFILES").split(",")

@@ -1,7 +1,10 @@
-"""ClickHouse side of the ingest: batch load of the raw tables from Postgres, and the tables fed by CDC."""
+"""ClickHouse side of the ingest: load of the raw tables from Postgres or from the CSV files, and the tables fed by CDC."""
+
+from pathlib import Path
 
 import clickhouse_connect
 from clickhouse_connect.driver.client import Client
+from clickhouse_connect.driver.tools import insert_file
 
 from olist_core import Table
 from olist_dagster.settings import CONFIG, env
@@ -45,6 +48,18 @@ def raw_load(table: Table) -> int:
             "schema": CONFIG["postgres"]["schema"],
         },
     )
+    return int(ch.command(f"SELECT count() FROM `{database}`.`{table.name}`"))
+
+
+def csv_load(table: Table, path: Path) -> int:
+    """Full reload of a raw table straight from its CSV file; returns its row count."""
+    database = env("OLIST_RAW_SCHEMA")
+    ch = client()
+    ch.command(f"CREATE DATABASE IF NOT EXISTS `{database}`")
+    ch.command(create_table_sql(database, table, CONFIG["raw_types"]))
+    # As landed: ClickHouse would otherwise trim unquoted fields, turning a blank-only value into NULL.
+    settings = {"input_format_csv_trim_whitespaces": 0}
+    insert_file(ch, table.name, str(path), database=database, settings=settings)
     return int(ch.command(f"SELECT count() FROM `{database}`.`{table.name}`"))
 
 

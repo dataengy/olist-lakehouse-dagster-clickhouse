@@ -72,9 +72,9 @@ doctor:
             esac
         done
         # незапущенный контейнер уже отмечен выше; базы вне compose (shared-infra) проверяются всегда
-        [[ $stopped == *" postgres "* ]] || check "Postgres отвечает" 'from olist_dagster import pg; pg.connect().close()'
+        [[ $stopped == *" postgres "* || ",$COMPOSE_PROFILES," != *,cdc,* ]] || check "Postgres отвечает" 'from olist_dagster import pg; pg.connect().close()'
         [[ $stopped == *" clickhouse "* ]] || check "ClickHouse отвечает" 'from olist_dagster import ch; ch.client().command("select 1")'
-        if [[ $stopped != *" connect "* ]]; then
+        if [[ $stopped != *" connect "* && ",$COMPOSE_PROFILES," == *,cdc,* ]]; then
             curl -fsS -o /dev/null "http://$CONNECT_HOST:$CONNECT_PORT/connectors" && ok "Kafka Connect отвечает" || miss "Kafka Connect"
         fi
     fi
@@ -102,9 +102,20 @@ run: dbt-prepare index up
     uv run python -m webbrowser "file://$PWD/scripts/run/index.html"
     uv run dg dev --host {{ dagster_host }} --port {{ dagster_port }}
 
-# Весь конвейер без UI: CSV, Postgres, сырые таблицы, модели dbt, CDC
-materialize: dbt-prepare up
-    uv run dg launch --assets '*'
+# Весь конвейер без UI: CSV, Postgres, сырые таблицы, модели dbt, CDC, дашборд; в конце открывает его в браузере
+materialize: pipeline && bi
+
+# Конвейер в режиме из COMPOSE_PROFILES, без открытия браузера
+pipeline: dbt-prepare up
+    uv run python -m olist_dagster.definitions
+
+# Упрощённый режим, каким бы ни был .env: CSV прямо в ClickHouse, без Postgres и CDC; сверка, дашборд
+simple:
+    COMPOSE_PROFILES="$(tr , '\n' <<<"$COMPOSE_PROFILES" | grep -vxE 'pg|cdc' | paste -sd, -)" just pipeline verify bi
+
+# Обновить дашборд Metabase и открыть его в браузере
+bi: up
+    uv run python -m olist_dagster.bi
 
 # Сверка этапов: CSV = Postgres = сырые таблицы = CDC
 verify: up

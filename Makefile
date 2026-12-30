@@ -5,7 +5,7 @@
 JUST ?= just
 RUN   := $(JUST)
 
-.PHONY: help init env-shared doctor test run materialize verify cdc-demo cdc-reset stop
+.PHONY: help init env-shared doctor test run simple materialize bi verify cdc-demo cdc-reset stop
 
 help: ## Список команд
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-20s %s\n", $$1, $$2}'
@@ -29,8 +29,14 @@ test: .env ## Тесты
 run: .env ## Поднять контейнеры и Dagster UI, открыть страницу со ссылками
 	@$(RUN) run
 
-materialize: .env ## Прогнать весь конвейер без UI: от CSV до моделей dbt и CDC
+simple: .env ## Упрощённый конвейер: CSV прямо в ClickHouse, без Postgres и CDC, затем дашборд
+	@$(RUN) simple
+
+materialize: .env ## Полный конвейер без UI: CSV, Postgres, ClickHouse, dbt, CDC, затем дашборд
 	@$(RUN) materialize
+
+bi: .env ## Обновить дашборд Metabase и открыть его в браузере
+	@$(RUN) bi
 
 verify: .env ## Сверить CSV, Postgres, сырые таблицы и CDC
 	@$(RUN) verify

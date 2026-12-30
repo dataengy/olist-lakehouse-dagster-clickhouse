@@ -7,13 +7,14 @@ import csv
 import string
 import sys
 import time
+from contextlib import nullcontext
 
 import psycopg
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from olist_core import Table, csv_path
 from olist_dagster import ch, pg
-from olist_dagster.settings import CONFIG, TABLES, env
+from olist_dagster.settings import CONFIG, TABLES, env, through_postgres
 
 Counts = dict[str, int]
 Result = dict[str, dict[str, Counts | None]]
@@ -76,13 +77,13 @@ def clickhouse_counts(client, table: Table, name: str, where: str = "") -> Count
 
 
 def _batch_stages(client) -> Result:
-    """Every stage except CDC, which stays None."""
+    """Every stage except CDC, which stays None; so does Postgres when the files go straight to ClickHouse."""
     result: Result = {}
-    with pg.connect() as conn:
+    with pg.connect() if through_postgres() else nullcontext() as conn:
         for table in TABLES.values():
             result[table.name] = {
                 "csv": csv_counts(table),
-                "postgres": postgres_counts(conn, table),
+                "postgres": postgres_counts(conn, table) if conn else None,
                 "raw": clickhouse_counts(client, table, f"`{env('OLIST_RAW_SCHEMA')}`.`{table.name}`"),
                 "cdc": None,
             }
@@ -94,14 +95,6 @@ def _add_cdc(client, result: Result) -> None:
         if table.primary_key:
             name = ch.cdc_name("cdc", table.name)
             result[table.name]["cdc"] = clickhouse_counts(client, table, name, " FINAL WHERE _deleted = 0")
-
-
-def collect() -> Result:
-    """Counts by table and stage; `cdc` is None for a table without a key."""
-    client = ch.client()
-    result = _batch_stages(client)
-    _add_cdc(client, result)
-    return result
 
 
 def differences(result: Result) -> list[str]:
@@ -127,7 +120,8 @@ def wait_in_sync() -> tuple[list[str], Result]:
     """
     client = ch.client()
     result = _batch_stages(client)
-    if found := differences(result):
+    found = differences(result)
+    if found or not through_postgres():
         return found, result
     deadline = time.monotonic() + CONFIG["cdc"]["ready_timeout_s"]
     while True:
@@ -151,7 +145,12 @@ def _print_table(result: Result) -> None:
             title = f"{table}, строк" if metric == "rows" else f"  {_label(metric)}"
             values = ("-" if by_stage[s] is None else by_stage[s][metric] for s in stages)
             print(f"{title:<44}" + "".join(f"{v:>10}" for v in values))
-    print("«-»: таблица без ключа в CDC не участвует; у остальных CDC не сверялся из-за расхождения раньше него")
+    if not through_postgres():
+        print("«-»: упрощённый режим, данные идут из CSV прямо в ClickHouse")
+    elif any(by_stage["cdc"] for by_stage in result.values()):
+        print("«-»: таблица без ключа в CDC не участвует")
+    else:
+        print("«-»: CDC не сверялся из-за расхождения на предыдущих стадиях")
 
 
 def main() -> None:

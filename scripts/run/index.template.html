@@ -15,6 +15,7 @@
   <h2>Сервисы</h2>
   <ul>
     <li><a href="http://${DAGSTER_HOST}:${DAGSTER_PORT}">Dagster UI</a> — поднимается несколько секунд после <code>make run</code>.</li>
+    <li><a href="http://${METABASE_HOST}:${METABASE_PORT}">Metabase</a> — BI, вход <code>${METABASE_ADMIN_EMAIL}</code>, пароль из <code>.env</code>; дашборд появляется после первого запуска конвейера.</li>
     <li><a href="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_HTTP_PORT}/play?user=${CLICKHOUSE_USER}">ClickHouse SQL (play)</a> — пользователь <code>${CLICKHOUSE_USER}</code>, пароль из <code>.env</code>.</li>
     <li>Postgres (база-источник) — <code>${POSTGRES_HOST}:${POSTGRES_PORT}</code>, база <code>${POSTGRES_DB}</code>, пользователь <code>${POSTGRES_USER}</code>, пароль из <code>.env</code>.</li>
     <li><a href="http://${CONNECT_HOST}:${CONNECT_PORT}/connectors?expand=status">Kafka Connect</a> — состояние коннектора Debezium; список пуст, пока не прошёл первый запуск.</li>
@@ -26,7 +27,8 @@
     <li>В ClickHouse: <code>select order_status, count(*) from ${CLICKHOUSE_DATABASE}.fct_orders group by order_status</code>.</li>
     <li>Сверить этапы: <code>make verify</code>.</li>
     <li>Увидеть вставку, изменение и удаление заказа в потоке: <code>make cdc-demo</code>.</li>
-    <li>Весь конвейер без UI: <code>make materialize</code>. Остановить контейнеры: <code>make stop</code>.</li>
+    <li>Обновить и открыть дашборд Metabase: <code>make bi</code>.</li>
+    <li>Весь конвейер без UI: <code>make materialize</code>; без Postgres и CDC: <code>make simple</code>. Остановить контейнеры: <code>make stop</code>.</li>
   </ol>
 </body>
 </html>

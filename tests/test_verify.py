@@ -59,7 +59,8 @@ def test_table_without_cdc_is_compared_by_the_other_stages():
 def pipeline(monkeypatch):
     """wait_in_sync() with ready-made stages: `cdc_rows` is what each poll sees."""
 
-    def run(batch, cdc_rows):
+    def run(batch, cdc_rows, profiles="cdc"):
+        monkeypatch.setenv("COMPOSE_PROFILES", profiles)
         reads = iter(cdc_rows)
         batch_reads = []
         monkeypatch.setattr(verify.ch, "client", lambda: None)
@@ -83,3 +84,13 @@ def test_waits_for_cdc_and_reads_the_batch_stages_once(pipeline):
 def test_batch_difference_does_not_wait_for_cdc(pipeline):
     (found, _), _, unread = pipeline(batch(5), [0])
     assert len(found) == 1 and unread == [0]
+
+
+def test_simple_mode_compares_the_files_with_the_raw_tables_only(pipeline):
+    simple = batch(6)
+    simple["reviews"]["postgres"] = None
+    (found, result), _, unread = pipeline(simple, [0], profiles="ch,bi")
+    assert found == [] and result["reviews"]["cdc"] is None and unread == [0]
+    simple["reviews"]["raw"] = {"rows": 5}
+    (found, _), _, _ = pipeline(simple, [0], profiles="ch,bi")
+    assert len(found) == 1

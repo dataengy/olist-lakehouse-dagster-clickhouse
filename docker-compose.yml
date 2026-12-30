@@ -1,8 +1,8 @@
-# Local setup. COMPOSE_PROFILES picks the parts: db (ClickHouse and Postgres), cdc (Redpanda and Kafka Connect).
+# Local setup. COMPOSE_PROFILES picks the parts: ch (ClickHouse), pg (Postgres), cdc (Redpanda and Kafka Connect), bi (Metabase).
 # Values come from .env (see .env.template); `${VAR:?}` stops compose when one is missing or empty.
 services:
   clickhouse:
-    profiles: [db]
+    profiles: [ch]
     image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:?}
     environment:
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:?}
@@ -23,7 +23,7 @@ services:
       retries: 20
 
   postgres:
-    profiles: [db]
+    profiles: [pg]
     image: postgres:${POSTGRES_VERSION:?}
     command: ["-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:?}"]
     environment:
@@ -98,7 +98,31 @@ services:
       timeout: 5s
       retries: 40
 
+  metabase:
+    profiles: [bi]
+    image: ${METABASE_IMAGE:?}
+    environment:
+      # ponytail: H2 file instead of a database server; `make bi` rebuilds its content. Move to Postgres for shared use.
+      MB_DB_FILE: /metabase-data/metabase.db
+      MB_LOAD_SAMPLE_CONTENT: "false"
+      MB_ANON_TRACKING_ENABLED: "false"
+      MB_CHECK_FOR_UPDATES: "false"
+      # the dashboard opens without a login; the port is on the loopback address only
+      MB_ENABLE_PUBLIC_SHARING: "true"
+      JAVA_OPTS: ${METABASE_JAVA_OPTS:?}
+    ports:
+      - "127.0.0.1:${METABASE_PORT:?}:3000"
+    volumes:
+      - metabase-data:/metabase-data
+    mem_limit: ${METABASE_MEM_LIMIT:?}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:3000/api/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
 volumes:
   clickhouse-data:
+  metabase-data:
   postgres-data:
   redpanda-data:
