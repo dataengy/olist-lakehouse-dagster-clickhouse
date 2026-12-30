@@ -1,35 +1,21 @@
 """Dagster + ClickHouse adaptation of olist-lakehouse-core.
 
-Raw layer: one asset per contract table, its CSV bulk-loaded into ClickHouse.
+Batch: Kaggle CSV files -> Postgres, the source database -> ClickHouse raw tables, one asset per contract table each.
 Models: the core dbt package, built by dbt-clickhouse from this setup's dbt project.
+CDC: the changes of Postgres streamed into ClickHouse, with a check that every stage holds the same data.
 """
 
-import os
 from pathlib import Path
 
-import clickhouse_connect
 import dagster as dg
-import yaml
-from clickhouse_connect.driver.tools import insert_file
 from dagster_dbt import DbtCliResource, DbtProject, dbt_assets, get_asset_keys_by_output_name_for_source
 
-from olist_core import Table, csv_path, load_contract
-
-ROOT = Path(__file__).resolve().parent.parent
-RAW_TYPES = yaml.safe_load((ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))["raw_types"]
-TABLES = {t.name: t for t in load_contract(ROOT / "core" / "contracts" / "olist.odcs.yaml")}
+from olist_core import Table, csv_path
+from olist_dagster import cdc, ch, kaggle_loader, pg, verify
+from olist_dagster.settings import CONFIG, ROOT, TABLES, env
 
 dbt_project = DbtProject(project_dir=ROOT / "dbt")
 dbt_project.prepare_if_dev()
-
-
-def create_table_sql(database: str, table: Table, types: dict) -> str:
-    """DDL of a raw table: contract columns in this stack's types, ordered by the contract's primary key."""
-    columns = ", ".join(
-        f"`{c.name}` {types[c.type] if c.required else f'Nullable({types[c.type]})'}" for c in table.columns
-    )
-    order_by = ", ".join(f"`{k}`" for k in table.primary_key)
-    return f"CREATE OR REPLACE TABLE `{database}`.`{table.name}` ({columns}) ENGINE = MergeTree ORDER BY ({order_by})"
 
 
 @dbt_assets(manifest=dbt_project.manifest_path)
@@ -37,33 +23,56 @@ def olist_dbt(context: dg.AssetExecutionContext, dbt: DbtCliResource):
     yield from dbt.cli(["build"], context=context).stream()
 
 
-def raw_asset(key: dg.AssetKey) -> dg.AssetsDefinition:
-    table = TABLES[key.path[-1]]  # a dbt source table that is not in the contract fails here, at load time
+@dg.asset(group_name="source", kinds={"kaggle", "csv"})
+def olist_csv() -> dg.MaterializeResult:
+    """CSV files of the dataset in OLIST_DATA_DIR; nothing is downloaded when they are already there."""
+    files = kaggle_loader.download(
+        CONFIG["dataset"]["kaggle_slug"], Path(env("OLIST_DATA_DIR")).expanduser(), [t.file for t in TABLES.values()]
+    )
+    return dg.MaterializeResult(metadata={"files": len(files), "bytes": sum(f.stat().st_size for f in files)})
 
-    @dg.asset(key=key, group_name="raw", kinds={"clickhouse"})
+
+def pg_asset(table: Table) -> dg.AssetsDefinition:
+    @dg.asset(key=["pg", table.name], deps=[olist_csv], group_name="postgres", kinds={"postgres"})
     def load() -> dg.MaterializeResult:
-        database = os.environ["OLIST_RAW_SCHEMA"]
-        path = csv_path(os.environ["OLIST_DATA_DIR"], table)
-        client = clickhouse_connect.get_client(
-            host=os.environ["CLICKHOUSE_HOST"],
-            port=int(os.environ["CLICKHOUSE_HTTP_PORT"]),
-            username=os.environ["CLICKHOUSE_USER"],
-            password=os.environ["CLICKHOUSE_PASSWORD"],
-        )
-        client.command(f"CREATE DATABASE IF NOT EXISTS `{database}`")
-        client.command(create_table_sql(database, table, RAW_TYPES))  # full reload: the asset is idempotent
-        # As landed: ClickHouse would otherwise trim unquoted fields, turning a blank-only value into NULL.
-        settings = {"input_format_csv_trim_whitespaces": 0}
-        summary = insert_file(client, table.name, str(path), database=database, settings=settings)
-        return dg.MaterializeResult(metadata={"rows": summary.written_rows})
+        return dg.MaterializeResult(metadata=pg.load_table(table, csv_path(env("OLIST_DATA_DIR"), table)))
 
     return load
 
 
+def raw_asset(key: dg.AssetKey) -> dg.AssetsDefinition:
+    table = TABLES[key.path[-1]]  # a dbt source table that is not in the contract fails here, at load time
+
+    @dg.asset(key=key, deps=[["pg", table.name]], group_name="raw", kinds={"clickhouse"})
+    def load() -> dg.MaterializeResult:
+        return dg.MaterializeResult(metadata={"rows": ch.raw_load(table)})
+
+    return load
+
+
+pg_assets = [pg_asset(table) for table in TABLES.values()]
 # Raw assets take the keys dagster-dbt gives to the tables of the core's `olist_raw` source, so lineage connects.
 raw_assets = [raw_asset(key) for key in get_asset_keys_by_output_name_for_source([olist_dbt], "olist_raw").values()]
 
+
+@dg.asset(deps=[["pg", t.name] for t in cdc.keyed_tables()], group_name="cdc", kinds={"kafka", "clickhouse"})
+def cdc_pipeline() -> dg.MaterializeResult:
+    """Debezium connector on Postgres and the ClickHouse tables that its topics fill."""
+    return dg.MaterializeResult(metadata=cdc.setup())
+
+
+# The check reads the raw tables too, so in a run that loads them it has to wait for them.
+# blocking: without it a failed check leaves the run successful, and `make materialize` exits 0.
+@dg.asset_check(asset=cdc_pipeline, additional_deps=raw_assets, blocking=True)
+def stages_in_sync() -> dg.AssetCheckResult:
+    """CSV files, Postgres, raw tables and the state from CDC hold the same data."""
+    differences, counts = verify.wait_in_sync()
+    return dg.AssetCheckResult(passed=not differences, metadata={"differences": differences, "counts": counts})
+
+
 defs = dg.Definitions(
-    assets=[*raw_assets, olist_dbt],
+    assets=[olist_csv, *pg_assets, *raw_assets, olist_dbt, cdc_pipeline],
+    asset_checks=[stages_in_sync],
     resources={"dbt": DbtCliResource(project_dir=dbt_project)},
+    executor=dg.in_process_executor,  # one step at a time: Postgres and ClickHouse have tight memory limits
 )

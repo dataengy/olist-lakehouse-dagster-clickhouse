@@ -5,3 +5,75 @@ raw_types:
   number: Decimal(18, 2)
   f64: Float64
   timestamp: DateTime
+
+# То же для Postgres-источника: логический тип контракта → тип колонки.
+pg_types:
+  string: text
+  integer: bigint
+  number: numeric(18, 2)
+  f64: double precision
+  timestamp: timestamp
+
+dataset:
+  kaggle_slug: olistbr/brazilian-ecommerce
+
+postgres:
+  schema: olist
+
+# Объекты CDC в базе OLIST_CDC_SCHEMA: <prefix><таблица>. Префиксы позволяют держать их в одной базе с сырыми таблицами.
+clickhouse:
+  cdc_prefix: cdc_
+  kafka_prefix: kafka_
+  mv_prefix: mv_cdc_
+  consumer_group_prefix: clickhouse_olist_
+
+cdc:
+  connector_name: olist-postgres
+  # сколько ждать запуска коннектора и пока CDC догонит Postgres
+  ready_timeout_s: 300
+  poll_interval_s: 3
+  # Конфиг Debezium как есть. ${env:...} подставляет сам Kafka Connect (EnvVarConfigProvider), поэтому пароль
+  # не проходит через REST API и топики. schema.include.list и table.include.list добавляет код:
+  # все таблицы контракта с первичным ключом.
+  connector_config:
+    connector.class: io.debezium.connector.postgresql.PostgresConnector
+    plugin.name: pgoutput
+    database.hostname: "${env:POSTGRES_INTERNAL_HOST}"
+    database.port: "${env:POSTGRES_INTERNAL_PORT}"
+    database.dbname: "${env:POSTGRES_DB}"
+    database.user: "${env:POSTGRES_USER}"
+    database.password: "${env:POSTGRES_PASSWORD}"
+    topic.prefix: olist
+    slot.name: olist_debezium
+    publication.name: olist_cdc
+    publication.autocreate.mode: filtered
+    snapshot.mode: initial
+    # слот пересоздан или ушёл вперёд — ошибка, а не молча пропущенные изменения (так по умолчанию)
+    offset.mismatch.strategy: trust_offset
+    # время — ISO-строкой, деньги — строкой: ClickHouse читает их в те же типы, что и пакетная загрузка
+    time.precision.mode: isostring
+    decimal.handling.mode: string
+    # Сам heartbeat слот не двигает: пока таблицы не меняются, журнал чужих баз копится. Его двигает эта служебная запись.
+    # Не lsn.flush.mode=connector_and_driver: он требует доверять слоту, и пересозданный слот молча терял бы изменения.
+    heartbeat.interval.ms: "10000"
+    heartbeat.action.query: SELECT pg_logical_emit_message(false, 'heartbeat', now()::varchar)
+    topic.creation.default.replication.factor: "1"
+    topic.creation.default.partitions: "1"
+    key.converter: org.apache.kafka.connect.json.JsonConverter
+    key.converter.schemas.enable: "false"
+    value.converter: org.apache.kafka.connect.json.JsonConverter
+    value.converter.schemas.enable: "false"
+    # плоская запись + __deleted и __lsn вместо конверта before/after
+    transforms: unwrap
+    transforms.unwrap.type: io.debezium.transforms.ExtractNewRecordState
+    transforms.unwrap.delete.tombstone.handling.mode: rewrite
+    transforms.unwrap.add.fields: lsn
+  # Заказ для `make cdc-demo`: вставка → изменение → удаление. Заполнены все обязательные колонки контракта.
+  demo:
+    row:
+      order_id: cdc-demo-order
+      customer_id: cdc-demo-customer
+      order_status: created
+      order_purchase_timestamp: "2018-01-01 00:00:00"
+      order_estimated_delivery_date: "2018-01-31 00:00:00"
+    status_updated: shipped
