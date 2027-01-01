@@ -13,6 +13,8 @@ dependencies = [
     "dbt-core<2",  # 2.0 is still a release candidate and the resolver picks it when unconstrained
     "clickhouse-connect",
     "pyyaml",
+    "kagglehub>=1.0.4",
+    "psycopg[binary]>=3.3.11",
 ]
 
 [dependency-groups]

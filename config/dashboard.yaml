@@ -1,0 +1,92 @@
+# Дашборд Metabase. Создаёт и обновляет его olist_dagster/bi.py; карточки находятся по имени.
+# Поля карточки: x и y — колонки её SQL, place — [строка, колонка, ширина, высота] на сетке в 24 колонки.
+# Таблицы — витрины dbt в базе CLICKHOUSE_DATABASE. Выручка = цена товаров без доставки, без отменённых
+# и недоступных заказов (как в fct_daily_revenue).
+name: "Olist: продажи и доставка"
+description: >-
+  Собран из config/dashboard.yaml: каждый запуск конвейера перезаписывает его. Свои правки делайте в копии.
+cards:
+  - name: Заказы
+    description: Без отменённых и недоступных заказов.
+    display: scalar
+    place: [0, 0, 6, 3]
+    y: Заказы
+    sql: select sum(orders_count) as "Заказы" from fct_daily_revenue
+
+  - name: Выручка
+    description: Без отменённых и недоступных заказов.
+    display: scalar
+    place: [0, 6, 6, 3]
+    y: Выручка
+    format: {number_style: currency, currency: BRL, decimals: 0}
+    sql: select sum(items_revenue) as "Выручка" from fct_daily_revenue
+
+  - name: Средний чек
+    display: scalar
+    place: [0, 12, 6, 3]
+    y: Средний чек
+    format: {number_style: currency, currency: BRL, decimals: 2}
+    sql: select sum(items_revenue) / sum(orders_count) as "Средний чек" from fct_daily_revenue
+
+  - name: Доставлено с опозданием
+    display: scalar
+    place: [0, 18, 6, 3]
+    y: Опоздания
+    format: {number_style: percent, decimals: 1}
+    sql: select avg(is_delivered_late) as "Опоздания" from fct_orders where delivered_at is not null
+
+  - name: Выручка по месяцам
+    display: bar
+    place: [3, 0, 14, 7]
+    x: Месяц
+    y: Выручка
+    format: {number_style: currency, currency: BRL, decimals: 0}
+    sql: |
+      select toStartOfMonth(purchase_date) as "Месяц", sum(items_revenue) as "Выручка"
+      from fct_daily_revenue
+      group by 1
+      order by 1
+
+  - name: Доля опозданий по месяцу покупки
+    description: Только доставленные заказы; месяцы, где их меньше 100, не показаны.
+    display: line
+    place: [3, 14, 10, 7]
+    x: Месяц
+    y: Опоздания
+    format: {number_style: percent, decimals: 0}
+    sql: |
+      select toStartOfMonth(purchased_at) as "Месяц", avg(is_delivered_late) as "Опоздания"
+      from fct_orders
+      where delivered_at is not null
+      group by 1
+      having count(*) >= 100
+      order by 1
+
+  - name: Топ-10 категорий по выручке
+    display: row
+    place: [10, 0, 12, 8]
+    x: Категория
+    y: Выручка
+    format: {number_style: currency, currency: BRL, decimals: 0}
+    sql: |
+      select coalesce(p.category_name_english, p.category_name, 'без категории') as "Категория", sum(i.price) as "Выручка"
+      from fct_order_items as i
+      inner join dim_products as p on i.product_id = p.product_id
+      where i.order_status not in ('canceled', 'unavailable')
+      group by 1
+      order by 2 desc
+      limit 10
+
+  - name: Топ-10 штатов по выручке
+    display: row
+    place: [10, 12, 12, 8]
+    x: Штат
+    y: Выручка
+    format: {number_style: currency, currency: BRL, decimals: 0}
+    sql: |
+      select customer_state as "Штат", sum(items_value) as "Выручка"
+      from fct_orders
+      where order_status not in ('canceled', 'unavailable')
+      group by 1
+      order by 2 desc
+      limit 10
