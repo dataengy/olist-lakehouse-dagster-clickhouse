@@ -1,6 +1,7 @@
 """Change data capture: the Debezium connector in Kafka Connect and the objects it needs in both databases.
 
     python -m olist_dagster.cdc setup   # start the stream, or repair and continue an existing one
+    python -m olist_dagster.cdc check   # fail if a name is taken by something this project did not create
     python -m olist_dagster.cdc reset   # remove slot, publication and ClickHouse objects; see `just cdc-reset`
 """
 
@@ -99,10 +100,15 @@ def _current_prefix(tables: list[Table]) -> str | None:
     connector = _api("GET", CONNECTOR)
     if not connector:
         return None
-    with pg.connect() as conn:
-        # lost: the slot fell behind max_slot_wal_keep_size and Postgres removed the log it needs
-        slot = conn.execute(f"SELECT 1 {OUR_SLOT} AND wal_status <> 'lost'", [DEBEZIUM["slot.name"]]).fetchone()
     prefix = connector["config"]["topic.prefix"]
+    with pg.connect() as conn:
+        # lost: the slot fell behind max_slot_wal_keep_size and Postgres removed the log it needs.
+        # The mark holds the prefix: after a change of Postgres and back, this slot belongs to an earlier stream.
+        slot = conn.execute(
+            f"SELECT 1 {OUR_SLOT} AND wal_status <> 'lost' AND EXISTS"
+            " (SELECT 1 FROM pg_publication WHERE pubname = %s AND obj_description(oid, 'pg_publication') = %s)",
+            [DEBEZIUM["slot.name"], DEBEZIUM["publication.name"], _mark(prefix)],
+        ).fetchone()
     # The topics too: after a change of databases and back, the tables still read those of an earlier stream.
     return prefix if slot and ch.cdc_objects_exist(tables, {t.name: topic(t, prefix) for t in tables}) else None
 
@@ -112,7 +118,7 @@ def setup() -> dict:
 
     A stream that cannot continue is removed and starts over with a snapshot: its ClickHouse tables could hold rows
     that were deleted in Postgres meanwhile. The connector goes first and ClickHouse waits for the topics: Connect then
-    creates them with its own settings, and no event is lost, since a new consumer group reads from the beginning.
+    creates them with its own settings, and no event is lost: ClickHouse reads topics new to it from the beginning.
     Every snapshot gets topics of its own: Debezium has no offsets for them, and events that ClickHouse had not read
     from the old ones cannot bring deleted rows back. `just cdc-reset` frees the space of the old topics.
     """
@@ -120,9 +126,11 @@ def setup() -> dict:
     prefix = _current_prefix(tables)
     fresh = prefix is None
     if fresh:
+        check_ours()  # before the connector goes: a refusal leaves everything as it was
         _api("DELETE", CONNECTOR)
         reset()
         prefix = f"{DEBEZIUM['topic.prefix']}_{time.time_ns()}"
+        _create_publication(tables, prefix)
     state = register_connector(tables, prefix)
     topics = {t.name: topic(t, prefix) for t in tables}
 
@@ -135,22 +143,49 @@ def setup() -> dict:
     return {"connector": state, "tables": [t.name for t in tables], "new_snapshot": fresh}
 
 
+def check_ours() -> None:
+    """Raise when one of the names is taken by something this project did not create.
+
+    Postgres has no comments on slots, so the mark on the publication stands for both: the publication is there
+    before the slot, and it is removed after it.
+    """
+    slot, publication = DEBEZIUM["slot.name"], DEBEZIUM["publication.name"]
+    with pg.connect() as conn:
+        marked = conn.execute(
+            "SELECT starts_with(coalesce(obj_description(oid, 'pg_publication'), ''), %s) FROM pg_publication"
+            " WHERE pubname = %s",
+            [CDC["owner_mark"], publication],
+        ).fetchone()
+        has_slot = conn.execute(f"SELECT 1 {OUR_SLOT}", [slot]).fetchone()
+    if marked and not marked[0]:
+        raise RuntimeError(f"Postgres: публикацию {publication} создал не этот проект (нет его метки): удалите её сами")
+    if has_slot and not marked:
+        raise RuntimeError(f"Postgres: слот репликации {slot} создал не этот проект (нет публикации {publication}): удалите его сами")
+    ch.check_cdc_objects_are_ours(keyed_tables())
+
+
+def _mark(prefix: str) -> str:
+    return f"{CDC['owner_mark']}, {prefix}"
+
+
+def _create_publication(tables: list[Table], prefix: str) -> None:
+    name, schema = pg.q(DEBEZIUM["publication.name"]), pg.q(CONFIG["postgres"]["schema"])
+    with pg.connect() as conn:  # one transaction: never a publication without its mark
+        conn.execute(f"CREATE PUBLICATION {name} FOR TABLE {', '.join(f'{schema}.{pg.q(t.name)}' for t in tables)}")
+        conn.execute(f"COMMENT ON PUBLICATION {name} IS '{_mark(prefix)}'")
+
+
 def reset() -> None:
     """Remove everything the stream created in both databases; safe to repeat.
 
     Kafka Connect must not run the connector any more. `just cdc-reset` stops it first, also when it does not answer,
     and then removes the Redpanda volume with the topics and the connector's configuration.
     """
-    tables, schema = keyed_tables(), CONFIG["postgres"]["schema"]
+    check_ours()
+    tables = keyed_tables()
     slot, publication = DEBEZIUM["slot.name"], DEBEZIUM["publication.name"]
     with pg.connect() as conn:
         conn.autocommit = True  # no open transaction while waiting
-        # before the first removal: a name may be taken by something that is not ours
-        ch.check_cdc_objects_are_ours(tables)
-        if conn.execute(
-            "SELECT 1 FROM pg_publication_tables WHERE pubname = %s AND schemaname <> %s", [publication, schema]
-        ).fetchone():
-            raise RuntimeError(f"Postgres: публикацию {publication} создал не этот проект: в ней таблицы не из схемы {schema}")
         _wait(
             lambda: not conn.execute(f"SELECT 1 {OUR_SLOT} AND active", [slot]).fetchone(),
             f"replication slot {slot} is free; a Kafka Connect worker still reads it: run `just cdc-reset`",
@@ -166,8 +201,11 @@ def reset() -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="CDC Postgres → ClickHouse")
-    parser.add_argument("command", choices=["setup", "reset"], help="setup — запустить поток, reset — удалить всё")
-    if parser.parse_args().command == "setup":
+    parser.add_argument("command", choices=["setup", "check", "reset"], help="запустить поток, найти чужое, удалить всё")
+    command = parser.parse_args().command
+    if command == "setup":
         print(json.dumps(setup(), ensure_ascii=False))
+    elif command == "check":
+        check_ours()
     else:
         reset()

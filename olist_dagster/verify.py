@@ -4,6 +4,8 @@ python -m olist_dagster.verify   # exit code 1 if a table differs
 """
 
 import csv
+import io
+import re
 import string
 import sys
 import time
@@ -22,6 +24,7 @@ Result = dict[str, dict[str, Counts | None]]
 # Blank = not empty and only ASCII whitespace (space, \t, \n, \r, \v, \f). NBSP is text: Unicode-aware
 # functions disagree on it between Python and the databases, an explicit list of characters does not.
 BLANK_CHARS = string.whitespace
+QUOTED = re.compile(r'"((?:[^"]|"")*)"')  # a whole quoted field, with its doubled quotes
 LABELS = {"rows": "строк", "null": "нет значения", "blank": "только пробелы"}
 
 
@@ -34,13 +37,14 @@ def _metrics(table: Table) -> list[str]:
 
 
 def csv_counts(table: Table) -> Counts:
-    """An empty field counts as NULL, as COPY reads it. The csv module cannot see a quoted empty string, which COPY
-    keeps as text: the dataset has none, and one would show up as a difference with Postgres."""
+    """An empty field counts as NULL, and a quoted empty one as text, as COPY reads them."""
     header = [c.name for c in table.columns]
     positions = [(name, header.index(name)) for name in _optional_text(table)]
     counts = dict.fromkeys(_metrics(table), 0)
     with csv_path(env("OLIST_DATA_DIR"), table).open(newline="", encoding="utf-8-sig") as f:
-        reader = csv.reader(f)
+        # the csv module does not tell the two apart; only the counts matter, so any text can stand for ""
+        text = QUOTED.sub(lambda field: field[0] if field[1] else "-", f.read())
+        reader = csv.reader(io.StringIO(text, newline=""))
         next(reader)
         for row in reader:
             counts["rows"] += 1

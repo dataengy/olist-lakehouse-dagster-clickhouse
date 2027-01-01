@@ -22,10 +22,12 @@ def test_csv_counts(tmp_path, monkeypatch):
         "4,  ,1\r\n"
         '5," \t\r\n",1\r\n'
         "6,\u00a0,1\r\n"  # NBSP is text
+        '7,"",1\r\n'  # so is a quoted empty field
+        '8,"a,"",b",1\r\n'  # and a doubled quote is not one
     )
     (tmp_path / TABLE.file).write_bytes(text.encode())
     monkeypatch.setenv("OLIST_DATA_DIR", str(tmp_path))
-    assert verify.csv_counts(TABLE) == {"rows": 6, "title:null": 1, "title:blank": 2}
+    assert verify.csv_counts(TABLE) == {"rows": 8, "title:null": 1, "title:blank": 2}
 
 
 def stages(**changed):

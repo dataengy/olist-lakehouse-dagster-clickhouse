@@ -57,7 +57,8 @@ doctor:
     if ! ls "$(printenv OLIST_DATA_DIR)"/*.csv >/dev/null 2>&1; then
         note "в OLIST_DATA_DIR нет CSV — их скачает первый запуск"
     else
-        check "CSV в OLIST_DATA_DIR соответствуют контракту" 'import os; from olist_core import csv_path, load_contract; [csv_path(os.environ["OLIST_DATA_DIR"], t) for t in load_contract("core/contracts/olist.odcs.yaml")]'
+        # недостающие файлы первый запуск скачает, поэтому проверяются только имеющиеся
+        check "CSV в OLIST_DATA_DIR соответствуют контракту" 'import os, pathlib; from olist_core import csv_path, load_contract; d = os.environ["OLIST_DATA_DIR"]; [csv_path(d, t) for t in load_contract("core/contracts/olist.odcs.yaml") if (pathlib.Path(d) / t.file).exists()]'
     fi
 
     if ! docker info >/dev/null 2>&1; then
@@ -98,22 +99,33 @@ index:
 
 # Контейнеры из COMPOSE_PROFILES в фоне
 up:
-    docker compose up -d --wait
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n "$COMPOSE_PROFILES" ] || exit 0  # базы общие, остальное выключено: своих контейнеров нет
+    # общие базы — в сети до запуска: сохранённый коннектор стартует сразу и без Postgres остался бы в FAILED
+    docker compose up --no-start
     just _shared connect
+    docker compose up -d --wait
 
 # Базы shared-infra входят в сеть проекта, а не наоборот: в общей сети Kafka Connect, Redpanda и Metabase,
 # которые не спрашивают пароль, были бы открыты всем её контейнерам. Сами базы при этом не перезапускаются.
 _shared action:
     #!/usr/bin/env bash
     set -euo pipefail
-    network=$(docker compose config --format json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["networks"]["default"]["name"])')
+    read -r project network < <(docker compose config --format json | uv run python -c 'import json, sys; c = json.load(sys.stdin); print(c["name"], c["networks"]["default"]["name"])')
+    if [[ $1 == disconnect ]]; then
+        # всё чужое в сети, а не базы из .env: профили и имена баз с тех пор могли смениться
+        docker ps --all --filter "network=$network" --format '{{{{ .Names }} {{{{ .Label "com.docker.compose.project" }}' | while read -r c owner; do
+            [[ $owner == "$project" ]] || docker network disconnect "$network" "$c"
+        done
+        exit
+    fi
     databases=()
     [[ ",$COMPOSE_PROFILES," == *,ch,* ]] || databases+=("$CLICKHOUSE_INTERNAL_HOST")
     [[ ",$COMPOSE_PROFILES," == *,pg,* || ",$COMPOSE_PROFILES," != *,cdc,* ]] || databases+=("$POSTGRES_INTERNAL_HOST")
     for c in ${databases[@]+"${databases[@]}"}; do
-        joined=$(docker inspect "$c" --format "{{{{ if index .NetworkSettings.Networks \"$network\" }}yes{{{{ end }}")
-        [[ $1 == connect && -z $joined || $1 == disconnect && -n $joined ]] || continue
-        docker network "$1" "$network" "$c"
+        joined=$(docker inspect --type container "$c" --format "{{{{ if index .NetworkSettings.Networks \"$network\" }}yes{{{{ end }}")
+        [ -n "$joined" ] || docker network connect "$network" "$c"
     done
 
 # Контейнеры в фоне, страница со ссылками, Dagster UI на переднем плане
@@ -127,7 +139,7 @@ materialize: dbt-prepare up
 
 # Упрощённый режим, каким бы ни был .env: CSV прямо в ClickHouse, без Postgres и CDC; дашборд, сверка
 simple:
-    COMPOSE_PROFILES="$(tr , '\n' <<<"$COMPOSE_PROFILES" | grep -vxE 'pg|cdc' | paste -sd, -)" just materialize verify
+    COMPOSE_PROFILES="$(tr , '\n' <<<"$COMPOSE_PROFILES" | { grep -vxE 'pg|cdc' || true; } | paste -sd, -)" just materialize verify
 
 # Обновить дашборд Metabase и открыть его в браузере
 bi: up
@@ -146,13 +158,15 @@ cdc-demo: up
 cdc-reset:
     #!/usr/bin/env bash
     set -euo pipefail
+    [[ ",$COMPOSE_PROFILES," == *,cdc,* ]] || { echo "Верните в COMPOSE_PROFILES части, с которыми работал поток: cdc, а для своей базы и pg" >&2; exit 1; }
     # имя тома — до удаления: `down -v` здесь нельзя, он стёр бы и тома баз
     volume=$(docker compose --profile cdc config --format json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["redpanda-data"]["name"])')
-    # сначала остановить: зависший Kafka Connect держит слот, а работающий создал бы его снова
-    docker compose --profile cdc rm --stop --force connect redpanda
     # поднять только базы: неисправный Metabase сбросу не мешает
     databases=$(docker compose config --services | grep -xE 'postgres|clickhouse' || true)
     [ -z "$databases" ] || docker compose up -d --wait $databases
+    uv run python -m olist_dagster.cdc check  # есть чужое — поток не трогаем
+    # остановить до сброса: зависший Kafka Connect держит слот, а работающий создал бы его снова
+    docker compose --profile cdc rm --stop --force connect redpanda
     uv run python -m olist_dagster.cdc reset
     docker volume rm --force "$volume"
 
@@ -160,3 +174,4 @@ cdc-reset:
 stop:
     just _shared disconnect
     docker compose --profile '*' down  # все профили: и те, что были включены до env-shared
+    @if [[ ",$COMPOSE_PROFILES," == *,cdc,* ]]; then echo "Слот репликации остался в Postgres и копит журнал, пока поток стоит. Поток больше не нужен — just cdc-reset"; fi

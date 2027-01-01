@@ -68,6 +68,15 @@ def cdc_name(kind: str, table: str) -> str:
     return f"`{env('OLIST_CDC_SCHEMA')}`.`{CONFIG['clickhouse'][f'{kind}_prefix']}{table}`"
 
 
+def _broker() -> str:
+    return f"{env('REDPANDA_HOST')}:{env('REDPANDA_KAFKA_PORT')}"
+
+
+def _source(broker: str, topic: str) -> str:
+    """Where a Kafka table reads from; ClickHouse keeps these settings in its DDL as they are written here."""
+    return f"kafka_broker_list = '{broker}', kafka_topic_list = '{topic}'"
+
+
 def cdc_ddl(table: Table, types: dict, broker: str, topic: str) -> list[str]:
     """DDL that turns the topic into a table: read it with FINAL to get the current rows without the deleted ones.
 
@@ -80,15 +89,16 @@ def cdc_ddl(table: Table, types: dict, broker: str, topic: str) -> list[str]:
     order_by = ", ".join(f"`{k}`" for k in table.primary_key)
     kafka, target, view = (cdc_name(kind, table.name) for kind in ("kafka", "cdc", "mv"))
     group = CONFIG["clickhouse"]["consumer_group_prefix"] + table.name
+    comment = f"COMMENT '{CONFIG['cdc']['owner_mark']}'"
     return [
         f"CREATE TABLE IF NOT EXISTS {kafka} ({columns}, `__deleted` String, `__lsn` UInt64) ENGINE = Kafka"
-        f" SETTINGS kafka_broker_list = '{broker}', kafka_topic_list = '{topic}', kafka_group_name = '{group}',"
+        f" SETTINGS {_source(broker, topic)}, kafka_group_name = '{group}',"
         # best_effort: ClickHouse 25.8 does not read Debezium's ISO time (2017-10-02T10:56:33.000000Z) by default
-        " kafka_format = 'JSONEachRow', date_time_input_format = 'best_effort'",
+        f" kafka_format = 'JSONEachRow', date_time_input_format = 'best_effort' {comment}",
         f"CREATE TABLE IF NOT EXISTS {target} ({columns}, `_lsn` UInt64, `_deleted` UInt8)"
-        f" ENGINE = ReplacingMergeTree(_lsn, _deleted) ORDER BY ({order_by})",
+        f" ENGINE = ReplacingMergeTree(_lsn, _deleted) ORDER BY ({order_by}) {comment}",
         # Last: the view starts the reading of the topic, so its target must exist.
-        f"CREATE MATERIALIZED VIEW IF NOT EXISTS {view} TO {target} AS"
+        f"CREATE MATERIALIZED VIEW IF NOT EXISTS {view} TO {target} {comment} AS"
         f" SELECT {names}, `__lsn` AS `_lsn`, `__deleted` = 'true' AS `_deleted` FROM {kafka}",
     ]
 
@@ -97,36 +107,39 @@ def create_cdc_objects(tables: list[Table], topics: dict[str, str]) -> None:
     """`topics`: table name → its topic."""
     ch = client()
     ch.command(f"CREATE DATABASE IF NOT EXISTS `{env('OLIST_CDC_SCHEMA')}`")
-    broker = f"{env('REDPANDA_HOST')}:{env('REDPANDA_KAFKA_PORT')}"
+    broker = _broker()
     for table in tables:
         for statement in cdc_ddl(table, CONFIG["raw_types"], broker, topics[table.name]):
             ch.command(statement)
 
 
-def _cdc_found(tables: list[Table]) -> dict[str, str]:
-    """Quoted name → DDL of the CDC objects that exist."""
+def _cdc_found(tables: list[Table]) -> dict[str, tuple[str, str]]:
+    """Quoted name → DDL and comment of the CDC objects that exist."""
     names = [cdc_name(kind, table.name) for table in tables for kind in ("cdc", "kafka", "mv")]
     rows = client().query(
-        "SELECT concat('`', database, '`.`', name, '`') AS full_name, create_table_query FROM system.tables"
+        "SELECT concat('`', database, '`.`', name, '`') AS full_name, create_table_query, comment FROM system.tables"
         " WHERE database = {database:String} AND full_name IN {names:Array(String)}",
         parameters={"database": env("OLIST_CDC_SCHEMA"), "names": names},
     )
-    return dict(rows.result_rows)
+    return {name: (ddl, comment) for name, ddl, comment in rows.result_rows}
 
 
 def cdc_objects_exist(tables: list[Table], topics: dict[str, str]) -> bool:
-    """Whether every object is there and reads these topics, not those of an earlier stream. `topics`: as above."""
+    """Whether every object is there and reads these topics of the current broker, not those of an earlier stream."""
     found = _cdc_found(tables)
     return len(found) == 3 * len(tables) and all(
-        f"'{topics[table.name]}'" in found[cdc_name("kafka", table.name)] for table in tables
+        _source(_broker(), topics[table.name]) in found[cdc_name("kafka", table.name)][0] for table in tables
     )
 
 
 def check_cdc_objects_are_ours(tables: list[Table]) -> None:
-    """Raise when a CDC name is taken by something this project did not create: all its own DDL has the LSN column."""
-    foreign = [name for name, ddl in _cdc_found(tables).items() if "_lsn" not in ddl]
+    """Raise when a CDC name is taken by something without our mark."""
+    foreign = [name for name, (_, comment) in _cdc_found(tables).items() if comment != CONFIG["cdc"]["owner_mark"]]
     if foreign:
-        raise RuntimeError(f"ClickHouse: {', '.join(foreign)} создал не этот проект; задайте другую базу в OLIST_CDC_SCHEMA")
+        raise RuntimeError(
+            f"ClickHouse: {', '.join(foreign)} создал не этот проект (нет его метки);"
+            " удалите их сами или задайте другую базу в OLIST_CDC_SCHEMA"
+        )
 
 
 def drop_cdc_objects(tables: list[Table]) -> None:

@@ -38,6 +38,8 @@ metabase:
 
 cdc:
   connector_name: olist-postgres
+  # Комментарий на публикации и таблицах CDC: без него они считаются чужими, и проект их не удаляет
+  owner_mark: создано olist_dagster.cdc
   # сколько ждать запуска коннектора и пока CDC догонит Postgres
   ready_timeout_s: 300
   poll_interval_s: 3
@@ -55,7 +57,8 @@ cdc:
     topic.prefix: olist
     slot.name: olist_debezium
     publication.name: olist_cdc
-    publication.autocreate.mode: filtered
+    # создаёт её olist_dagster.cdc, с меткой; созданная Debezium была бы без неё
+    publication.autocreate.mode: disabled
     snapshot.mode: initial
     # слот пересоздан или ушёл вперёд — ошибка, а не молча пропущенные изменения (так по умолчанию)
     offset.mismatch.strategy: trust_offset

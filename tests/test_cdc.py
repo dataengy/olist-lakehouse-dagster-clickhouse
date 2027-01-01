@@ -21,7 +21,7 @@ class World:
         self.up, self.config, self.state, self.trace = True, None, None, None
         self.busy = 0  # answers with 409 before the next request succeeds
         self.slot: dict | None = None
-        self.publication = False
+        self.publication: str | None = None  # its comment
         self.calls: list[tuple[str, str, dict | None]] = []
 
     def urlopen(self, request, timeout):
@@ -49,7 +49,7 @@ class World:
         elif (method, action) == ("GET", ""):
             return {"name": NAME, "config": self.config}
         elif (method, action) == ("PUT", "resume"):
-            self.state, self.slot, self.publication = "RUNNING", self.slot or {"active": True}, True
+            self.state, self.slot = "RUNNING", self.slot or {"active": True}
         elif (method, action) == ("GET", "status"):
             task = {"state": "FAILED", "trace": self.trace} if self.trace else {"state": self.state}
             return {"connector": {"state": self.state}, "tasks": [task]}
@@ -76,13 +76,20 @@ class World:
         elif "AND active" in sql:
             rows = [1] if self.slot and self.slot["active"] else []
         elif "wal_status" in sql:
-            rows = [1] if self.slot and not self.slot.get("lost") else []
+            rows = [1] if self.slot and not self.slot.get("lost") and self.publication == params[2] else []
         elif sql.startswith("DROP PUBLICATION"):
-            self.publication = False
-        elif "pg_publication_tables" in sql:
-            rows = [1] if self.publication == "foreign" else []
+            self.publication = None
+        elif sql.startswith("CREATE PUBLICATION"):
+            assert '"olist"."orders"' in sql and "geolocation" not in sql
+            self.publication = ""
+        elif sql.startswith("COMMENT ON PUBLICATION"):
+            self.publication = sql.split("'")[1]
+        elif "obj_description" in sql:
+            rows = [] if self.publication is None else [(self.publication.startswith(params[0]),)]
+        elif sql.startswith("SELECT 1 FROM pg_replication_slots") and "AND" not in sql.split("current_database()")[1]:
+            rows = [1] if self.slot else []
         elif "pg_publication" in sql:
-            rows = [1] if self.publication else []
+            rows = [] if self.publication is None else [1]
         else:
             raise AssertionError(sql)
         return SimpleNamespace(rowcount=len(rows), fetchone=lambda: rows[0] if rows else None)
@@ -132,25 +139,27 @@ def test_first_setup_and_a_repeated_one(world):
     assert cdc.setup()["new_snapshot"] is True
     assert world.clickhouse == ["drop", "create"]
     prefix = world.config["topic.prefix"]
+    assert world.publication == cdc._mark(prefix)
     assert cdc.setup()["new_snapshot"] is False
     assert world.clickhouse == ["drop", "create", "create"]
     assert world.config["topic.prefix"] == prefix
 
 
 @pytest.mark.parametrize(
-    ("connector", "slot", "clickhouse"),
+    ("connector", "slot", "clickhouse", "publication"),
     [
-        (True, None, "create"),
-        (True, {"active": False, "lost": True}, "create"),
-        (False, {"active": False}, "create"),
-        (True, {"active": True}, "drop"),  # only the ClickHouse tables are gone
+        (True, None, "create", "olist_old"),
+        (True, {"active": False, "lost": True}, "create", "olist_old"),
+        (False, {"active": False}, "create", "olist_old"),
+        (True, {"active": True}, "drop", "olist_old"),  # only the ClickHouse tables are gone
+        (True, {"active": True}, "create", "olist_older"),  # back at a Postgres of an earlier stream
     ],
 )
-def test_stream_with_a_lost_part_starts_over_with_topics_of_its_own(world, connector, slot, clickhouse):
+def test_stream_with_a_lost_part_starts_over_with_topics_of_its_own(world, connector, slot, clickhouse, publication):
     """In the old topics Debezium would skip the snapshot, and unread events would bring deleted rows back."""
     if connector:
         world.config, world.state = OLD, "RUNNING"
-    world.slot, world.clickhouse = slot, [clickhouse]
+    world.slot, world.publication, world.clickhouse = slot, cdc._mark(publication), [clickhouse]
     assert cdc.setup()["new_snapshot"] is True
     assert world.config["topic.prefix"] != OLD["topic.prefix"]
     assert world.slot == {"active": True}  # a new one
@@ -166,26 +175,30 @@ def test_setup_needs_kafka_connect(world):
 
 def test_reset_removes_everything_and_can_be_repeated(world, capsys):
     """`just cdc-reset` has stopped Kafka Connect by then."""
-    world.up, world.slot, world.publication = False, {"active": False}, True
+    world.up, world.slot, world.publication = False, {"active": False}, cdc._mark("olist_old")
     cdc.reset()
-    assert (world.slot, world.publication, world.clickhouse) == (None, False, ["drop"])
+    assert (world.slot, world.publication, world.clickhouse) == (None, None, ["drop"])
     assert "не найден" not in capsys.readouterr().out
     cdc.reset()
     assert capsys.readouterr().out.count("не найден") == 2
 
 
 def test_reset_fails_while_a_worker_holds_the_slot(world):
-    world.up, world.slot = False, {"active": True}
+    world.up, world.slot, world.publication = False, {"active": True}, cdc._mark("olist_old")
     with pytest.raises(TimeoutError, match="olist_debezium.*just cdc-reset"):
         cdc.reset()
 
 
 def test_objects_of_others_stop_the_reset_before_it_removes_anything(world, monkeypatch):
-    world.slot, world.publication = {"active": False}, "foreign"
-    with pytest.raises(RuntimeError, match="olist_cdc"):
+    world.config, world.state, world.slot, world.publication = OLD, "RUNNING", None, "theirs"
+    with pytest.raises(RuntimeError, match="публикацию olist_cdc создал не этот проект"):
         cdc.setup()
-    world.publication = True
-    ddl = {"`c`.`cdc_orders`": "CREATE TABLE c.cdc_orders (`id` String)", "`c`.`kafka_orders`": "... `__lsn` UInt64"}
+    world.slot, world.publication = {"active": False}, None
+    with pytest.raises(RuntimeError, match="слот репликации olist_debezium создал не этот проект"):
+        cdc.setup()
+    assert world.config == OLD  # the connector goes on
+    world.publication = cdc._mark("olist_old")
+    ddl = {"`c`.`cdc_orders`": ("... `_lsn` UInt64", ""), "`c`.`kafka_orders`": ("...", cdc.CDC["owner_mark"])}
     monkeypatch.undo()
     monkeypatch.setattr(cdc.pg, "connect", lambda: world)
     monkeypatch.setattr(cdc.ch, "_cdc_found", lambda tables: ddl)
@@ -195,12 +208,17 @@ def test_objects_of_others_stop_the_reset_before_it_removes_anything(world, monk
 
 
 def test_tables_that_read_the_topics_of_an_earlier_stream_do_not_count(monkeypatch):
-    monkeypatch.setenv("OLIST_CDC_SCHEMA", "c")
+    for key, value in {"OLIST_CDC_SCHEMA": "c", "REDPANDA_HOST": "b", "REDPANDA_KAFKA_PORT": "1"}.items():
+        monkeypatch.setenv(key, value)
     tables = cdc.keyed_tables()[:1]
-    ddl = {cdc.ch.cdc_name(kind, "orders"): "kafka_topic_list = 'olist_1.olist.orders'" for kind in ("cdc", "kafka", "mv")}
+    settings = "kafka_broker_list = 'b:1', kafka_topic_list = 'olist_1.olist.orders'"
+    ddl = {cdc.ch.cdc_name(kind, "orders"): (settings, "") for kind in ("cdc", "kafka", "mv")}
     monkeypatch.setattr(cdc.ch, "_cdc_found", lambda tables: ddl)
     assert cdc.ch.cdc_objects_exist(tables, {"orders": "olist_1.olist.orders"})
     assert not cdc.ch.cdc_objects_exist(tables, {"orders": "olist_2.olist.orders"})
+    monkeypatch.setenv("REDPANDA_KAFKA_PORT", "2")  # the broker moved
+    assert not cdc.ch.cdc_objects_exist(tables, {"orders": "olist_1.olist.orders"})
+    monkeypatch.setenv("REDPANDA_KAFKA_PORT", "1")
     ddl.popitem()
     assert not cdc.ch.cdc_objects_exist(tables, {"orders": "olist_1.olist.orders"})
 

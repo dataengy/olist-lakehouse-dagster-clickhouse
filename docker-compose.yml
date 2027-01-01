@@ -96,6 +96,7 @@ services:
     ports:
       - "127.0.0.1:${CONNECT_PORT:?}:8083"
     mem_limit: ${CONNECT_MEM_LIMIT:?}
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:8083/connectors"]
       interval: 5s
@@ -119,6 +120,8 @@ services:
     volumes:
       - metabase-data:/metabase-data
     mem_limit: ${METABASE_MEM_LIMIT:?}
+    # killed after the usual 10 s on a busy computer, H2 loses its id counters, and then nothing new can be created
+    stop_grace_period: 60s
     healthcheck:
       test: ["CMD-SHELL", "curl -fs http://localhost:3000/api/health"]
       interval: 5s

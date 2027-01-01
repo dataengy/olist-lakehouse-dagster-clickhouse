@@ -21,7 +21,7 @@ def env(key: str) -> str:
 
 
 def uses(profile: str) -> bool:
-    return profile in env("COMPOSE_PROFILES").split(",")
+    return profile in os.environ["COMPOSE_PROFILES"].split(",")  # may be empty: shared databases and nothing else
 
 
 def through_postgres() -> bool:

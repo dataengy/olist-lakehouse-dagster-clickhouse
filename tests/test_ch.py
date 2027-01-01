@@ -23,16 +23,17 @@ def test_cdc_ddl_of_orders():
 
     assert target.startswith("CREATE TABLE IF NOT EXISTS `db`.`cdc_orders` (`order_id` String, ")
     assert "`order_approved_at` Nullable(DateTime)" in target
-    assert target.endswith("ENGINE = ReplacingMergeTree(_lsn, _deleted) ORDER BY (`order_id`)")
+    assert "ENGINE = ReplacingMergeTree(_lsn, _deleted) ORDER BY (`order_id`) " in target
 
-    assert view.startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS `db`.`mv_cdc_orders` TO `db`.`cdc_orders` AS")
+    assert view.startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS `db`.`mv_cdc_orders` TO `db`.`cdc_orders` COMMENT '")
+    assert all(f"COMMENT '{CONFIG['cdc']['owner_mark']}'" in ddl for ddl in (kafka, target, view))
     assert view.endswith("`__lsn` AS `_lsn`, `__deleted` = 'true' AS `_deleted` FROM `db`.`kafka_orders`")
 
 
 def test_cdc_ddl_of_order_items_has_a_composite_key_and_exact_amounts():
     kafka, target, _ = ch.cdc_ddl(TABLES["order_items"], CONFIG["raw_types"], "broker:9092", "olist.olist.order_items")
 
-    assert target.endswith("ORDER BY (`order_id`, `order_item_id`)")
+    assert "ORDER BY (`order_id`, `order_item_id`) " in target
     for ddl in (kafka, target):
         assert "`order_item_id` Int64" in ddl
         assert "`price` Decimal(18, 2)" in ddl
