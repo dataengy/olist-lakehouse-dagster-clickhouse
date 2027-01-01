@@ -15,7 +15,7 @@ Iceberg, the semantic model evaluation and BI are *planned*.
 ## Quick start
 
 You need Docker with Compose, `make`, [`just`](https://just.systems), [`uv`](https://docs.astral.sh/uv/) and the
-nine CSV files of the Olist dataset in a folder outside the repository.
+nine CSV files of the [Olist dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) in a folder outside the repository.
 
 ```bash
 git clone --recurse-submodules https://github.com/dataengy/olist-lakehouse-dagster-clickhouse.git

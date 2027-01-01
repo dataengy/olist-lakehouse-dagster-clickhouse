@@ -59,7 +59,7 @@ As the owner, I want one command that removes the deployment.
 
 - [NEEDS CLARIFICATION: The deployment target. Default: one machine with Compose, as today.]
 - [NEEDS CLARIFICATION: Whether the raw tables move to Iceberg written by Spark (parent ADR-0003), or stay in ClickHouse. If they move, the Iceberg catalog and storage (parent question 7).]
-- [NEEDS CLARIFICATION: Contracts of the served marts. FR-004 needs them; the core covers only the raw tables.]
+- [NEEDS CLARIFICATION: Contracts of the served marts. FR-004 needs them; the core covers only the raw tables (parent question 17).]
 - [NEEDS CLARIFICATION: Which tool evaluates the semantic model (parent question 9).]
 - [NEEDS CLARIFICATION: BI: the README names no tool.]
 
