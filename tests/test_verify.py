@@ -81,9 +81,10 @@ def test_waits_for_cdc_and_reads_the_batch_stages_once(pipeline):
     assert found == [] and result["reviews"]["cdc"] == {"rows": 6} and batch_reads == 1
 
 
-def test_batch_difference_does_not_wait_for_cdc(pipeline):
-    (found, _), _, unread = pipeline(batch(5), [0])
-    assert len(found) == 1 and unread == [0]
+def test_batch_difference_is_not_waited_for_and_does_not_hide_cdc(pipeline):
+    (found, result), _, unread = pipeline(batch(5), [4, 6, 6])
+    assert len(found) == 1 and "raw 5" in found[0]
+    assert result["reviews"]["cdc"] == {"rows": 6} and unread == [6]  # waits for the stream only
 
 
 def test_simple_mode_compares_the_files_with_the_raw_tables_only(pipeline):

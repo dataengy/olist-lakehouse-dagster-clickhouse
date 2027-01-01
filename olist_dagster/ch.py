@@ -93,14 +93,21 @@ def cdc_ddl(table: Table, types: dict, broker: str, topic: str) -> list[str]:
     ]
 
 
-def create_cdc_objects(tables: list[Table]) -> None:
+def create_cdc_objects(tables: list[Table], topics: dict[str, str]) -> None:
+    """`topics`: table name → its topic."""
     ch = client()
     ch.command(f"CREATE DATABASE IF NOT EXISTS `{env('OLIST_CDC_SCHEMA')}`")
     broker = f"{env('REDPANDA_HOST')}:{env('REDPANDA_KAFKA_PORT')}"
-    prefix = f"{CONFIG['cdc']['connector_config']['topic.prefix']}.{CONFIG['postgres']['schema']}"
     for table in tables:
-        for statement in cdc_ddl(table, CONFIG["raw_types"], broker, f"{prefix}.{table.name}"):
+        for statement in cdc_ddl(table, CONFIG["raw_types"], broker, topics[table.name]):
             ch.command(statement)
+
+
+def cdc_objects_exist(tables: list[Table]) -> bool:
+    ch = client()
+    return all(
+        int(ch.command(f"EXISTS TABLE {cdc_name(kind, table.name)}")) for table in tables for kind in ("cdc", "kafka", "mv")
+    )
 
 
 def drop_cdc_objects(tables: list[Table]) -> None:

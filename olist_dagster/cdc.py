@@ -18,6 +18,8 @@ from olist_dagster.settings import CONFIG, TABLES, env
 CDC = CONFIG["cdc"]
 DEBEZIUM = CDC["connector_config"]
 CONNECTOR = f"/connectors/{CDC['connector_name']}"
+# Slot names are common to the whole server: one of another database is not ours to drop.
+OUR_SLOT = "FROM pg_replication_slots WHERE slot_name = %s AND database = current_database()"
 
 
 def keyed_tables() -> list[Table]:
@@ -25,15 +27,16 @@ def keyed_tables() -> list[Table]:
     return [t for t in TABLES.values() if t.primary_key]
 
 
-def topic(table: Table) -> str:
+def topic(table: Table, prefix: str) -> str:
     """Topic Debezium writes the table's changes to."""
-    return f"{DEBEZIUM['topic.prefix']}.{CONFIG['postgres']['schema']}.{table.name}"
+    return f"{prefix}.{CONFIG['postgres']['schema']}.{table.name}"
 
 
-def connector_config(tables: list[Table]) -> dict[str, str]:
+def connector_config(tables: list[Table], prefix: str) -> dict[str, str]:
     schema = CONFIG["postgres"]["schema"]
     return {
         **DEBEZIUM,
+        "topic.prefix": prefix,
         "schema.include.list": schema,
         "table.include.list": ",".join(f"{schema}.{t.name}" for t in tables),
     }
@@ -68,8 +71,8 @@ def _wait(check: Callable[[], bool], goal: str) -> None:
         time.sleep(CDC["poll_interval_s"])
 
 
-def _in_state(state: str, tasks: int) -> bool:
-    """Whether the connector and all its tasks are in `state`; a failed one raises with its trace."""
+def _running() -> bool:
+    """Whether the connector and its task run; a failed one raises with its trace."""
     status = _api("GET", f"{CONNECTOR}/status")
     if not status:
         return False  # just created: the status comes a moment later
@@ -77,44 +80,29 @@ def _in_state(state: str, tasks: int) -> bool:
     failed = [p.get("trace", "no trace") for p in parts if p["state"] == "FAILED"]
     if failed:
         raise RuntimeError(f"connector {CDC['connector_name']} failed: " + "\n".join(failed))
-    return len(status["tasks"]) == tasks and all(p["state"] == state for p in parts)
+    return len(status["tasks"]) == 1 and all(p["state"] == "RUNNING" for p in parts)
 
 
-def register_connector(tables: list[Table]) -> str:
+def register_connector(tables: list[Table], prefix: str) -> str:
     """Create or update the connector and wait until it and its task run."""
-    _api("PUT", f"{CONNECTOR}/config", connector_config(tables))
+    _api("PUT", f"{CONNECTOR}/config", connector_config(tables, prefix))
     _api("PUT", f"{CONNECTOR}/resume")
     # an unchanged config does not restart a task that failed earlier
     _api("POST", f"{CONNECTOR}/restart?includeTasks=true&onlyFailed=true")
     time.sleep(CDC["poll_interval_s"])  # until then the status can still be the one from before the restart
-    _wait(lambda: _in_state("RUNNING", tasks=1), "connector and task are RUNNING")
+    _wait(_running, "connector and task are RUNNING")
     return "RUNNING"
 
 
-def _forget_offsets(tables: list[Table]) -> None:
-    """Remove offsets that an earlier connector of this name left in Redpanda: with them Debezium skips the snapshot.
-
-    Connect gives access to offsets only through an existing, stopped connector, so it is created in that state.
-    """
-    body = {"name": CDC["connector_name"], "config": connector_config(tables), "initial_state": "STOPPED"}
-    _api("POST", "/connectors", body)
-    _wait(lambda: _in_state("STOPPED", tasks=0), "connector is STOPPED")
-    if (_api("GET", f"{CONNECTOR}/offsets") or {}).get("offsets"):
-        _api("DELETE", f"{CONNECTOR}/offsets")
-
-
-def _can_continue() -> bool:
-    """Whether connector and slot are both there. With one of them gone, changes were missed for good."""
-    if not _api("GET", CONNECTOR):
-        return False
+def _current_prefix(tables: list[Table]) -> str | None:
+    """Topic prefix of the stream that can continue. None: a part of it is gone, so changes were missed for good."""
+    connector = _api("GET", CONNECTOR)
+    if not connector:
+        return None
     with pg.connect() as conn:
         # lost: the slot fell behind max_slot_wal_keep_size and Postgres removed the log it needs
-        return bool(
-            conn.execute(
-                "SELECT 1 FROM pg_replication_slots WHERE slot_name = %s AND wal_status <> 'lost'",
-                [DEBEZIUM["slot.name"]],
-            ).fetchone()
-        )
+        slot = conn.execute(f"SELECT 1 {OUR_SLOT} AND wal_status <> 'lost'", [DEBEZIUM["slot.name"]]).fetchone()
+    return connector["config"]["topic.prefix"] if slot and ch.cdc_objects_exist(tables) else None
 
 
 def setup() -> dict:
@@ -123,21 +111,24 @@ def setup() -> dict:
     A stream that cannot continue is removed and starts over with a snapshot: its ClickHouse tables could hold rows
     that were deleted in Postgres meanwhile. The connector goes first and ClickHouse waits for the topics: Connect then
     creates them with its own settings, and no event is lost, since a new consumer group reads from the beginning.
+    Every snapshot gets topics of its own: Debezium has no offsets for them, and events that ClickHouse had not read
+    from the old ones cannot bring deleted rows back. `just cdc-reset` frees the space of the old topics.
     """
     tables = keyed_tables()
-    fresh = not _can_continue()
+    prefix = _current_prefix(tables)
+    fresh = prefix is None
     if fresh:
         reset()
-        _forget_offsets(tables)
-    state = register_connector(tables)
-    topics = {topic(t) for t in tables}
+        prefix = f"{DEBEZIUM['topic.prefix']}_{time.time_ns()}"
+    state = register_connector(tables, prefix)
+    topics = {t.name: topic(t, prefix) for t in tables}
 
     def topics_exist() -> bool:
         used = _api("GET", f"{CONNECTOR}/topics") or {}
-        return _in_state("RUNNING", tasks=1) and topics <= set(used.get(CDC["connector_name"], {}).get("topics", []))
+        return _running() and set(topics.values()) <= set(used.get(CDC["connector_name"], {}).get("topics", []))
 
     _wait(topics_exist, "every table has a topic (an empty Postgres table gets none: load the data first)")
-    ch.create_cdc_objects(tables)
+    ch.create_cdc_objects(tables, topics)
     return {"connector": state, "tables": [t.name for t in tables], "new_snapshot": fresh}
 
 
@@ -162,13 +153,11 @@ def reset() -> None:
         conn.autocommit = True  # no open transaction while waiting
         _wait(
             lambda: not conn.execute(
-                "SELECT 1 FROM pg_replication_slots WHERE slot_name = %s AND active", [slot]
+                f"SELECT 1 {OUR_SLOT} AND active", [slot]
             ).fetchone(),
             f"replication slot {slot} is free; a Kafka Connect worker still reads it, stop the worker and reset again",
         )
-        dropped = conn.execute(
-            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = %s", [slot]
-        ).rowcount
+        dropped = conn.execute(f"SELECT pg_drop_replication_slot(slot_name) {OUR_SLOT}", [slot]).rowcount
         print(f"Слот репликации {slot}: {'удалён' if dropped else 'не найден'}")
         found = conn.execute("SELECT 1 FROM pg_publication WHERE pubname = %s", [publication]).fetchone()
         conn.execute(f"DROP PUBLICATION IF EXISTS {pg.q(publication)}")

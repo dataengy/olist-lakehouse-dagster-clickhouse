@@ -32,6 +32,7 @@ def download(slug: str, dest: Path | str, expected: Iterable[str] = (), force: b
     that has files and no unfinished copies counts as complete.
     `dest` may hold other files, and they stay. A non-empty file with the same name as one in the dataset
     is replaced only with `force`.
+    One run at a time per `dest`: unfinished copies have fixed names, so that the next run finds them.
     Public datasets need no account; for private ones kagglehub reads the Kaggle credentials itself.
     """
     dest, expected = Path(dest), list(expected)
@@ -51,19 +52,21 @@ def download(slug: str, dest: Path | str, expected: Iterable[str] = (), force: b
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(kagglehub.dataset_download(slug, output_dir=tmp))
             parts: dict[Path, Path] = {}
+            stale: list[Path] = []
             for file in _files(source):
                 target = dest / file.relative_to(source)
+                part = target.with_name(f".{target.name}{PART}")
+                stale.append(part)
                 if force or not _filled(target):
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    part = target.with_name(f".{target.name}{PART}")
                     shutil.copyfile(file, part)
                     parts[part] = target
         # Copy everything first, then rename: a file under its real name is always whole,
         # and an interruption between the renames leaves a part behind that shows it.
         for part, target in parts.items():
             part.replace(target)
-        for stale in list(dest.rglob(f".*{PART}")):
-            stale.unlink()
+        for part in stale:  # left by an interrupted run; only this dataset's own names
+            part.unlink(missing_ok=True)
     if not complete():
         raise RuntimeError(f"{slug}: в {dest} нет ожидаемых файлов: {', '.join(missing()) or 'каталог пуст'}")
     return _files(dest)

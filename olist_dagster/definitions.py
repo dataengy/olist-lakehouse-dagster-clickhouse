@@ -15,7 +15,7 @@ from dagster_dbt import DbtCliResource, DbtProject, dbt_assets, get_asset_keys_b
 
 from olist_core import Table, csv_path
 from olist_dagster import bi, cdc, ch, kaggle_loader, pg, verify
-from olist_dagster.settings import CONFIG, ROOT, TABLES, env, through_postgres
+from olist_dagster.settings import CONFIG, ROOT, TABLES, env, through_postgres, uses
 
 dbt_project = DbtProject(project_dir=ROOT / "dbt")
 dbt_project.prepare_if_dev()
@@ -86,21 +86,26 @@ def metabase_dashboard() -> dg.MaterializeResult:
     return dg.MaterializeResult(metadata={**urls, "cards": links["cards"]})
 
 
-def build_definitions(full: bool) -> dg.Definitions:
+def build_definitions(full: bool, dashboard: bool) -> dg.Definitions:
     """`full`: through Postgres, with the CDC stream. Otherwise the CSV files go straight to the raw tables."""
+    bi_assets = [metabase_dashboard] if dashboard else []
     source_db = [*(pg_asset(table) for table in TABLES.values()), cdc_pipeline] if full else []
     return dg.Definitions(
-        assets=[olist_csv, *source_db, *raw_assets(from_postgres=full), olist_dbt, metabase_dashboard],
+        assets=[olist_csv, *source_db, *raw_assets(from_postgres=full), olist_dbt, *bi_assets],
         asset_checks=[stages_in_sync] if full else [],
         resources={"dbt": DbtCliResource(project_dir=dbt_project)},
         executor=dg.in_process_executor,  # one step at a time: Postgres and ClickHouse have tight memory limits
     )
 
 
-defs = build_definitions(through_postgres())
+defs = build_definitions(through_postgres(), dashboard=uses("bi"))
 
 
 if __name__ == "__main__":
     # Not `dg launch`: it puts .env over the environment, so `make simple` would silently run the mode of .env.
     result = defs.resolve_implicit_global_asset_job_def().execute_in_process(raise_on_error=False)
-    sys.exit(0 if result.success else "Конвейер завершился с ошибкой: см. STEP_FAILURE выше")
+    if not result.success:
+        sys.exit("Конвейер завершился с ошибкой: см. STEP_FAILURE выше")
+    if uses("bi"):
+        [event] = result.asset_materializations_for_node("metabase_dashboard")
+        bi.show({name: event.metadata[name].value for name in ("dashboard", "metabase")})

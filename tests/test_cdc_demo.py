@@ -31,6 +31,7 @@ class Source:
             rows = self.others + (self.status is not None)
             return SimpleNamespace(fetchone=lambda: (rows,))
         if sql.startswith("DELETE"):
+            assert list(params) == [ORDER, DEMO["row"]["customer_id"]]  # never a real order with the same id
             if self.status is not None:
                 self.change(None)
         else:

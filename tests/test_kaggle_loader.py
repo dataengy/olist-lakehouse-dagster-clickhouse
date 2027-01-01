@@ -49,7 +49,7 @@ def test_folder_filled_by_hand_needs_no_kagglehub(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("empty", [False, True])
 def test_partly_filled_folder_loses_nothing(tmp_path, calls, empty):
-    mine = {"a.csv": "by hand", "notes.txt": "mine", ".hidden": "mine", "other/c.csv": "mine"}
+    mine = {"a.csv": "by hand", "notes.txt": "mine", ".hidden": "mine", "other/c.csv": "mine", f"other/.d.csv{PART}": "not ours"}
     (tmp_path / "other").mkdir()
     for name, text in mine.items():
         (tmp_path / name).write_text(text)

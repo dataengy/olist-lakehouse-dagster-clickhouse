@@ -11,7 +11,7 @@ from olist_dagster import cdc
 from olist_dagster.settings import CONFIG
 
 NAME = CONFIG["cdc"]["connector_name"]
-OLD_OFFSETS = [{"partition": {"server": "olist"}, "offset": {"lsn": 1}}]
+OLD = {"topic.prefix": "olist_old"}
 
 
 class World:
@@ -19,7 +19,6 @@ class World:
 
     def __init__(self):
         self.up, self.config, self.state, self.trace = True, None, None, None
-        self.offsets: list = []
         self.busy = 0  # answers with 409 before the next request succeeds
         self.slot: dict | None = None
         self.publication = False
@@ -42,28 +41,20 @@ class World:
         raise urllib.error.HTTPError(request.full_url, code, "", {}, io.BytesIO(b"details"))
 
     def answer(self, request, method, path, body):
-        if (method, path) == ("POST", "/connectors"):
-            self.config, self.state = body["config"], body["initial_state"]
-            return {}
         action = path.removeprefix(f"/connectors/{NAME}").strip("/")
         if (method, action) == ("PUT", "config"):
             self.config, self.state = body, self.state or "RUNNING"
         elif self.config is None:
             self.fail(request, 404)
         elif (method, action) == ("GET", ""):
-            return {"name": NAME}
+            return {"name": NAME, "config": self.config}
         elif (method, action) == ("PUT", "resume"):
             self.state, self.slot, self.publication = "RUNNING", self.slot or {"active": True}, True
         elif (method, action) == ("GET", "status"):
             task = {"state": "FAILED", "trace": self.trace} if self.trace else {"state": self.state}
-            return {"connector": {"state": self.state}, "tasks": [] if self.state == "STOPPED" else [task]}
-        elif (method, action) == ("GET", "offsets"):
-            return {"offsets": self.offsets}
-        elif (method, action) == ("DELETE", "offsets"):
-            assert self.state == "STOPPED"  # Connect refuses it otherwise
-            self.offsets = []
+            return {"connector": {"state": self.state}, "tasks": [task]}
         elif (method, action) == ("GET", "topics"):
-            return {NAME: {"topics": [cdc.topic(t) for t in cdc.keyed_tables()]}}
+            return {NAME: {"topics": [cdc.topic(t, self.config["topic.prefix"]) for t in cdc.keyed_tables()]}}
         elif (method, action) == ("DELETE", ""):
             self.config = self.state = None
             if self.slot:
@@ -78,6 +69,8 @@ class World:
 
     def execute(self, sql, params=()):
         rows = []
+        if "pg_replication_slots" in sql:
+            assert "database = current_database()" in sql  # the names are common to the whole server
         if "pg_drop_replication_slot" in sql:
             rows, self.slot = [1] if self.slot else [], None
         elif "AND active" in sql:
@@ -103,7 +96,8 @@ def world(monkeypatch):
     monkeypatch.setitem(cdc.CDC, "ready_timeout_s", 0.05)
     monkeypatch.setattr("urllib.request.urlopen", world.urlopen)
     monkeypatch.setattr(cdc.pg, "connect", lambda: world)
-    monkeypatch.setattr(cdc.ch, "create_cdc_objects", lambda tables: world.clickhouse.append("create"))
+    monkeypatch.setattr(cdc.ch, "create_cdc_objects", lambda tables, topics: world.clickhouse.append("create"))
+    monkeypatch.setattr(cdc.ch, "cdc_objects_exist", lambda tables: world.clickhouse[-1:] == ["create"])
     monkeypatch.setattr(cdc.ch, "drop_cdc_objects", lambda tables: world.clickhouse.append("drop"))
     return world
 
@@ -111,13 +105,13 @@ def world(monkeypatch):
 def test_only_tables_with_a_key_are_captured():
     names = [t.name for t in cdc.keyed_tables()]
     assert len(names) == 8 and "geolocation" not in names
-    assert cdc.topic(cdc.keyed_tables()[0]) == "olist.olist.orders"
+    assert cdc.topic(cdc.keyed_tables()[0], "olist_1") == "olist_1.olist.orders"
 
 
 def test_connector_config_names_the_tables_and_holds_no_password(world, monkeypatch):
     monkeypatch.setenv("POSTGRES_PASSWORD", "s3cret-value")
     world.busy = 2  # a rebalance is waited out
-    assert cdc.register_connector(cdc.keyed_tables()) == "RUNNING"
+    assert cdc.register_connector(cdc.keyed_tables(), "olist_1") == "RUNNING"
     body = next(b for m, p, b in world.calls if m == "PUT" and p.endswith("/config"))
     assert body["table.include.list"].startswith("olist.orders,olist.order_items,")
     assert "geolocation" not in body["table.include.list"]
@@ -128,28 +122,36 @@ def test_connector_config_names_the_tables_and_holds_no_password(world, monkeypa
 def test_failed_task_raises_with_its_trace(world):
     world.trace = "PSQLException: no such database"
     with pytest.raises(RuntimeError, match="PSQLException: no such database"):
-        cdc.register_connector(cdc.keyed_tables())
+        cdc.register_connector(cdc.keyed_tables(), "olist_1")
 
 
 def test_first_setup_and_a_repeated_one(world):
     assert cdc.setup()["new_snapshot"] is True
     assert world.clickhouse == ["drop", "create"]
-    world.offsets = OLD_OFFSETS  # written by the running connector
+    prefix = world.config["topic.prefix"]
     assert cdc.setup()["new_snapshot"] is False
     assert world.clickhouse == ["drop", "create", "create"]
-    assert world.offsets == OLD_OFFSETS
+    assert world.config["topic.prefix"] == prefix
 
 
-@pytest.mark.parametrize("connector", [True, False])
-@pytest.mark.parametrize("slot", [None, {"active": False, "lost": True}])
-def test_offsets_without_a_usable_slot_do_not_suppress_the_snapshot(world, connector, slot):
+@pytest.mark.parametrize(
+    ("connector", "slot", "clickhouse"),
+    [
+        (True, None, "create"),
+        (True, {"active": False, "lost": True}, "create"),
+        (False, {"active": False}, "create"),
+        (True, {"active": True}, "drop"),  # only the ClickHouse tables are gone
+    ],
+)
+def test_stream_with_a_lost_part_starts_over_with_topics_of_its_own(world, connector, slot, clickhouse):
+    """In the old topics Debezium would skip the snapshot, and unread events would bring deleted rows back."""
     if connector:
-        world.config, world.state = {}, "RUNNING"
-    world.slot, world.offsets = slot, OLD_OFFSETS
+        world.config, world.state = OLD, "RUNNING"
+    world.slot, world.clickhouse = slot, [clickhouse]
     assert cdc.setup()["new_snapshot"] is True
-    assert world.offsets == []
+    assert world.config["topic.prefix"] != OLD["topic.prefix"]
     assert world.slot == {"active": True}  # a new one
-    assert world.clickhouse == ["drop", "create"]
+    assert world.clickhouse == [clickhouse, "drop", "create"]
 
 
 def test_setup_needs_kafka_connect(world):

@@ -21,7 +21,7 @@ def _url(path: str) -> str:
 
 
 def _api(method: str, path: str, body: dict | None = None, session: str = "") -> dict:
-    """Call the API; a failure is a RuntimeError with Metabase's answer, which does not repeat the request."""
+    """Call the API; a failure is a RuntimeError with Metabase's answer, without the passwords it may repeat."""
     headers = {"Content-Type": "application/json", "X-Metabase-Session": session}
     data = None if body is None else json.dumps(body, default=str).encode()
     request = urllib.request.Request(_url(path), data, headers, method=method)
@@ -29,7 +29,11 @@ def _api(method: str, path: str, body: dict | None = None, session: str = "") ->
         with urllib.request.urlopen(request, timeout=BI["timeout_s"]) as response:
             return json.loads(response.read() or "null")
     except urllib.error.HTTPError as error:
-        raise RuntimeError(f"Metabase: {method} {path}: {error.code} {error.read().decode()}") from error
+        answer = error.read().decode()
+        for key in ("METABASE_ADMIN_PASSWORD", "CLICKHOUSE_PASSWORD"):
+            for secret in (env(key), json.dumps(env(key))[1:-1], json.dumps(env(key), ensure_ascii=False)[1:-1]):
+                answer = answer.replace(secret, "***")
+        raise RuntimeError(f"Metabase: {method} {path}: {error.code} {answer}") from error
     except OSError as error:
         raise RuntimeError(f"Metabase не отвечает: {method} {_url(path)}: {error}") from error
 
@@ -50,7 +54,7 @@ def _login() -> str:
         ) from error
 
 
-def card_payload(card: dict, database_id: int) -> dict:
+def card_payload(card: dict, database_id: int, collection_id: int) -> dict:
     """A card of dashboard.yaml as Metabase takes it. `x` and `y` name the columns of its SQL."""
     settings: dict = {"column_settings": {json.dumps(["name", card["y"]]): card.get("format", {})}} if "y" in card else {}
     if "x" in card:
@@ -60,13 +64,17 @@ def card_payload(card: dict, database_id: int) -> dict:
         "name": card["name"],
         "description": card.get("description"),
         "display": card["display"],
+        "collection_id": collection_id,
         "dataset_query": {"type": "native", "database": database_id, "native": {"query": card["sql"]}},
         "visualization_settings": settings,
     }
 
 
 def provision() -> dict:
-    """Create or update everything by name, run every card, and return the links; safe to repeat."""
+    """Create or update everything by name, run every card, and return the links; safe to repeat.
+
+    Only in the collection of this project: cards of the same name elsewhere in Metabase stay as they are.
+    """
     spec = yaml.safe_load((ROOT / BI["dashboard_file"]).read_text(encoding="utf-8"))
     session = _login()
 
@@ -90,11 +98,14 @@ def provision() -> dict:
         {"engine": "clickhouse", "name": BI["database_name"], "details": connection},
     )
 
-    items = call("GET", "/api/collection/root/items?models=card&models=dashboard")["data"]
+    collections = {c["name"]: c["id"] for c in call("GET", "/api/collection")}
+    name = BI["collection_name"]
+    collection_id = collections.get(name) or call("POST", "/api/collection", {"name": name})["id"]
+    items = call("GET", f"/api/collection/{collection_id}/items?models=card&models=dashboard")["data"]
     existing = {(i["model"], i["name"]): i["id"] for i in items}
     dashcards = []
     for number, card in enumerate(spec["cards"], start=1):
-        card_id = upsert("/api/card", existing.get(("card", card["name"])), card_payload(card, database_id))
+        card_id = upsert("/api/card", existing.get(("card", card["name"])), card_payload(card, database_id, collection_id))
         result = call("POST", f"/api/card/{card_id}/query", {})
         if result["status"] != "completed" or not result["row_count"]:
             raise RuntimeError(f"Metabase: карточка «{card['name']}» без данных: {result.get('error') or 'ни одной строки'}")
@@ -103,7 +114,7 @@ def provision() -> dict:
         dashcards.append(
             {"id": -number, "card_id": card_id, "row": row, "col": col, "size_x": width, "size_y": height}
         )
-    dashboard = {"name": spec["name"], "description": spec["description"]}
+    dashboard = {"name": spec["name"], "description": spec["description"], "collection_id": collection_id}
     dashboard_id = existing.get(("dashboard", spec["name"])) or call("POST", "/api/dashboard", dashboard)["id"]
     call("PUT", f"/api/dashboard/{dashboard_id}", {**dashboard, "dashcards": dashcards})
     public = call("POST", f"/api/dashboard/{dashboard_id}/public_link")["uuid"]
@@ -114,8 +125,7 @@ def provision() -> dict:
     }
 
 
-def main() -> None:
-    links = provision()
+def show(links: dict) -> None:
     print(f"Дашборд: {links['dashboard']}")
     print(f"Он же в Metabase (вход: {env('METABASE_ADMIN_EMAIL')}, пароль в .env): {links['metabase']}")
     if not webbrowser.open(links["dashboard"]):
@@ -124,6 +134,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     try:
-        main()
+        show(provision())
     except (RuntimeError, ValueError) as error:
         sys.exit(str(error))

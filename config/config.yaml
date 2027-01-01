@@ -31,6 +31,8 @@ metabase:
   database_name: Olist (ClickHouse)
   site_name: Olist Lakehouse
   site_locale: ru
+  # Всё в этой коллекции обновляет конвейер; свои карточки держите в других
+  collection_name: Olist (конвейер)
   dashboard_file: config/dashboard.yaml
   timeout_s: 120
 

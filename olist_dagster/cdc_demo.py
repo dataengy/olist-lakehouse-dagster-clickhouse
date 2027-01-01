@@ -81,11 +81,12 @@ def main() -> None:
     row, updated = demo["row"], demo["status_updated"]
     check_row(TABLES["orders"], row)
     order_id = row["order_id"]
-    delete = "DELETE FROM orders WHERE order_id = %s"
+    # the customer too: a real order with this id would stay, and the insert would fail on it
+    delete, demo_order = "DELETE FROM orders WHERE order_id = %s AND customer_id = %s", [order_id, row["customer_id"]]
     steps = [
         ("Вставка", insert_sql("orders", row), list(row.values()), row["order_status"]),
         ("Изменение", "UPDATE orders SET order_status = %s WHERE order_id = %s", [updated, order_id], updated),
-        ("Удаление", delete, [order_id], None),
+        ("Удаление", delete, demo_order, None),
     ]
 
     clickhouse = ch.client()
@@ -94,7 +95,7 @@ def main() -> None:
 
     with pg.connect() as conn:
         conn.autocommit = True  # each step is its own transaction: CDC sees committed changes only
-        conn.execute(delete, [order_id])  # left by an interrupted run
+        conn.execute(delete, demo_order)  # left by an interrupted run
 
         def in_sync() -> tuple[bool, dict[str, int]]:
             rows = counts(conn, clickhouse)
@@ -116,7 +117,7 @@ def main() -> None:
                 for version_status, lsn, deleted in seen["versions"]:
                     print(f"  _lsn={lsn} _deleted={deleted} order_status={version_status or '—'}", flush=True)
         finally:
-            conn.execute(delete, [order_id])
+            conn.execute(delete, demo_order)
 
         after = counts(conn, clickhouse)
     if after != before:

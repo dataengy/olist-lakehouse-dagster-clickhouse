@@ -113,22 +113,20 @@ def differences(result: Result) -> list[str]:
 
 
 def wait_in_sync() -> tuple[list[str], Result]:
-    """Poll CDC, which is asynchronous, until it catches up or cdc.ready_timeout_s runs out.
+    """Poll CDC, which is asynchronous, until it catches up with Postgres or cdc.ready_timeout_s runs out.
 
-    The other stages do not change by waiting: they are read once, and a difference between them returns
-    at once, with `cdc` still None.
+    The other stages do not change by waiting: they are read once, and a difference between them is not waited for.
     """
     client = ch.client()
     result = _batch_stages(client)
-    found = differences(result)
-    if found or not through_postgres():
-        return found, result
+    if not through_postgres():
+        return differences(result), result
     deadline = time.monotonic() + CONFIG["cdc"]["ready_timeout_s"]
     while True:
         _add_cdc(client, result)
-        found = differences(result)
-        if not found or time.monotonic() > deadline:
-            return found, result
+        behind = any(stages["cdc"] not in (None, stages["postgres"]) for stages in result.values())
+        if not behind or time.monotonic() > deadline:
+            return differences(result), result
         time.sleep(CONFIG["cdc"]["poll_interval_s"])
 
 
@@ -147,10 +145,8 @@ def _print_table(result: Result) -> None:
             print(f"{title:<44}" + "".join(f"{v:>10}" for v in values))
     if not through_postgres():
         print("«-»: упрощённый режим, данные идут из CSV прямо в ClickHouse")
-    elif any(by_stage["cdc"] for by_stage in result.values()):
-        print("«-»: таблица без ключа в CDC не участвует")
     else:
-        print("«-»: CDC не сверялся из-за расхождения на предыдущих стадиях")
+        print("«-»: таблица без ключа в CDC не участвует")
 
 
 def main() -> None:

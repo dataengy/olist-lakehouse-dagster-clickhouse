@@ -47,6 +47,7 @@ doctor:
     [ -f core/dbt/dbt_project.yml ] && ok "подмодуль core" || miss "подмодуль core — make init"
     empty=0
     for k in $(sed -nE 's/^([A-Z_]+)=.*/\1/p' .env.template | grep -v '^SHARED_'); do
+        [[ $k != POSTGRES_PASSWORD || ",$COMPOSE_PROFILES," == *,cdc,* ]] || continue  # упрощённому режиму не нужен
         [ -n "$(printenv "$k")" ] || { miss "$k — заполните в .env (шаблон: .env.template)"; empty=1; }
     done
     [ $empty = 0 ] && ok "ключи .env"
@@ -102,16 +103,13 @@ run: dbt-prepare index up
     uv run python -m webbrowser "file://$PWD/scripts/run/index.html"
     uv run dg dev --host {{ dagster_host }} --port {{ dagster_port }}
 
-# Весь конвейер без UI: CSV, Postgres, сырые таблицы, модели dbt, CDC, дашборд; в конце открывает его в браузере
-materialize: pipeline && bi
-
-# Конвейер в режиме из COMPOSE_PROFILES, без открытия браузера
-pipeline: dbt-prepare up
+# Весь конвейер без UI в режиме из COMPOSE_PROFILES; с профилем bi в конце открывает дашборд в браузере
+materialize: dbt-prepare up
     uv run python -m olist_dagster.definitions
 
-# Упрощённый режим, каким бы ни был .env: CSV прямо в ClickHouse, без Postgres и CDC; сверка, дашборд
+# Упрощённый режим, каким бы ни был .env: CSV прямо в ClickHouse, без Postgres и CDC; дашборд, сверка
 simple:
-    COMPOSE_PROFILES="$(tr , '\n' <<<"$COMPOSE_PROFILES" | grep -vxE 'pg|cdc' | paste -sd, -)" just pipeline verify bi
+    COMPOSE_PROFILES="$(tr , '\n' <<<"$COMPOSE_PROFILES" | grep -vxE 'pg|cdc' | paste -sd, -)" just materialize verify
 
 # Обновить дашборд Metabase и открыть его в браузере
 bi: up
@@ -127,9 +125,11 @@ cdc-demo: up
 
 # Удалить всё, что создал CDC, и том Redpanda; тома Postgres и ClickHouse остаются
 [confirm("Удалить коннектор, слот репликации, CDC-таблицы ClickHouse и том Redpanda? [y/N]")]
-cdc-reset: up
+cdc-reset:
     #!/usr/bin/env bash
     set -euo pipefail
+    # нужны только базы: слот надо удалить и тогда, когда Kafka Connect или Metabase неисправны
+    docker compose up -d --wait || echo "Не все контейнеры исправны, продолжаю сброс" >&2
     # имя тома — до удаления: `down -v` здесь нельзя, он стёр бы и тома баз
     volume=$(docker compose --profile cdc config --format json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["redpanda-data"]["name"])')
     uv run python -m olist_dagster.cdc reset

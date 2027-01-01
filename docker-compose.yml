@@ -1,5 +1,6 @@
 # Local setup. COMPOSE_PROFILES picks the parts: ch (ClickHouse), pg (Postgres), cdc (Redpanda and Kafka Connect), bi (Metabase).
 # Values come from .env (see .env.template); `${VAR:?}` stops compose when one is missing or empty.
+# POSTGRES_PASSWORD may be empty (`?`): compose reads it in the simple mode too, and the postgres image itself refuses it.
 services:
   clickhouse:
     profiles: [ch]
@@ -28,7 +29,7 @@ services:
     command: ["-c", "wal_level=logical", "-c", "max_slot_wal_keep_size=${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:?}"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:?}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD?}
       POSTGRES_DB: ${POSTGRES_DB:?}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:?}:5432"
@@ -81,6 +82,9 @@ services:
       HEAP_OPTS: ${CONNECT_HEAP_OPTS:?}
       # skips the slow class scan of all bundled connectors at start
       CONNECT_PLUGIN_DISCOVERY: service_load
+      # The only worker: when it loses the broker for a moment (a busy computer is enough), nobody else can take the
+      # task, and by default Connect waits 5 minutes for that before the worker gets the task back.
+      CONNECT_SCHEDULED_REBALANCE_MAX_DELAY_MS: 0
       # the connector config refers to POSTGRES_* by name, so the password stays out of the REST API and the topics
       CONNECT_CONFIG_PROVIDERS: env
       CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
@@ -88,7 +92,7 @@ services:
       POSTGRES_INTERNAL_PORT: ${POSTGRES_INTERNAL_PORT:?}
       POSTGRES_DB: ${POSTGRES_DB:?}
       POSTGRES_USER: ${POSTGRES_USER:?}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD?}
     ports:
       - "127.0.0.1:${CONNECT_PORT:?}:8083"
     mem_limit: ${CONNECT_MEM_LIMIT:?}

@@ -1,7 +1,9 @@
 """Metabase: the dashboard file fits the grid, and provisioning is repeatable. The API is a small fake."""
 
+import io
 import itertools
 import json
+import urllib.error
 
 import pytest
 import yaml
@@ -38,7 +40,7 @@ def metabase(monkeypatch):
     env |= {"METABASE_ADMIN_EMAIL": "a@example.com", "METABASE_ADMIN_PASSWORD": "pass-1"}
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    state = {"user": False, "database": {}, "card": {}, "dashboard": {}, "layout": [], "rows": 1}
+    state = {"user": False, "database": {}, "card": {}, "dashboard": {}, "collection": {}, "layout": [], "rows": 1}
     ids = itertools.count(1)
 
     def api(method, path, body=None, session=""):
@@ -51,12 +53,17 @@ def metabase(monkeypatch):
         assert session == "s"
         if path == "/api/database" and method == "GET":
             return {"data": [{"id": i, "name": n} for n, i in state["database"].items()]}
-        if kind == "collection":
+        if path == "/api/collection" and method == "GET":
+            return [{"id": "root", "name": "Our analytics"}, *({"id": i, "name": n} for n, i in state["collection"].items())]
+        if path.endswith("/items?models=card&models=dashboard"):
+            assert path.split("/")[3] == str(state["collection"][CONFIG["metabase"]["collection_name"]])
             return {"data": [{"model": m, "name": n, "id": i} for m in ("card", "dashboard") for n, i in state[m].items()]}
         if path.endswith("/query"):
             return {"status": "completed", "row_count": state["rows"]}
         if path.endswith("/public_link"):
             return {"uuid": "u"}
+        if kind in ("card", "dashboard"):
+            assert body["collection_id"] in state["collection"].values()  # never in the shared root
         if method == "POST":
             state[kind][body["name"]] = next(ids)
             return {"id": state[kind][body["name"]]}
@@ -81,3 +88,19 @@ def test_card_without_rows_fails_and_is_named(metabase):
     metabase["rows"] = 0
     with pytest.raises(RuntimeError, match=SPEC["cards"][0]["name"]):
         bi.provision()
+
+
+def test_error_does_not_repeat_the_passwords(monkeypatch):
+    monkeypatch.setenv("METABASE_HOST", "localhost")
+    monkeypatch.setenv("METABASE_PORT", "1")
+    monkeypatch.setenv("METABASE_ADMIN_PASSWORD", 'pä"ss')
+    monkeypatch.setenv("CLICKHOUSE_PASSWORD", "click-1")
+
+    def urlopen(request, timeout):
+        answer = json.dumps({"value": 'pä"ss'}) + json.dumps({"value": 'pä"ss', "x": "click-1"}, ensure_ascii=False)
+        raise urllib.error.HTTPError(request.full_url, 400, "", {}, io.BytesIO(answer.encode()))
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    with pytest.raises(RuntimeError, match="400") as caught:
+        bi._api("POST", "/api/setup", {})
+    assert str(caught.value).count("***") == 3 and "ss" not in str(caught.value).split("400")[1]

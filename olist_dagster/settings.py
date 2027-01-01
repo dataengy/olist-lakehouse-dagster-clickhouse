@@ -20,6 +20,10 @@ def env(key: str) -> str:
     return value
 
 
+def uses(profile: str) -> bool:
+    return profile in env("COMPOSE_PROFILES").split(",")
+
+
 def through_postgres() -> bool:
     """Full mode: the data goes through Postgres and the CDC stream. Without it the CSV files go straight to ClickHouse."""
-    return "cdc" in env("COMPOSE_PROFILES").split(",")
+    return uses("cdc")

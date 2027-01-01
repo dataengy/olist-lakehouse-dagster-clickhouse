@@ -12,7 +12,7 @@ from olist_dagster.settings import CONFIG, TABLES
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW_TYPES = CONFIG["raw_types"]
-defs = build_definitions(full=True)
+defs = build_definitions(full=True, dashboard=True)
 
 
 def test_raw_table_ddl_follows_the_contract():
@@ -50,13 +50,18 @@ def test_every_contract_table_goes_through_postgres():
 
 
 def test_simple_mode_goes_from_the_files_to_clickhouse_and_the_dashboard():
-    graph = build_definitions(full=False).resolve_asset_graph()
+    graph = build_definitions(full=False, dashboard=True).resolve_asset_graph()
     keys = graph.get_all_asset_keys()
     assert not any(k.path[0] in ("pg", "cdc_pipeline") for k in keys)
     assert {k.path[1] for k in keys if k.path[0] == "olist_raw"} == set(TABLES)
     assert graph.get(dg.AssetKey(["olist_raw", "orders"])).parent_keys == {dg.AssetKey("olist_csv")}
     assert dg.AssetKey("fct_orders") in graph.get(dg.AssetKey("metabase_dashboard")).parent_keys
     assert not graph.asset_check_keys & {stages_in_sync.check_key}
+
+
+def test_metabase_is_optional():
+    keys = build_definitions(full=False, dashboard=False).resolve_asset_graph().get_all_asset_keys()
+    assert dg.AssetKey("metabase_dashboard") not in keys and dg.AssetKey("fct_orders") in keys
 
 
 def test_cdc_check_waits_for_the_raw_tables():
@@ -78,7 +83,7 @@ def test_failed_cdc_check_fails_the_run():
     assert spec.blocking  # else `make materialize` exits 0 on differences
 
 
-def test_cdc_check_reports_a_difference_found_before_cdc(monkeypatch):
+def test_cdc_check_reports_a_difference(monkeypatch):
     counts = {"orders": {"csv": {"rows": 2}, "postgres": {"rows": 1}, "raw": {"rows": 1}, "cdc": None}}
     monkeypatch.setattr(verify, "wait_in_sync", lambda: (["orders: rows"], counts))
     result = stages_in_sync()
