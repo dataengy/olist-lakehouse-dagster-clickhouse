@@ -26,7 +26,7 @@ flowchart LR
   is the primary key of the contract.
 - `dbt build` runs the package of the core through dbt-clickhouse. The setting `join_use_nulls = 1` makes a left join
   return `NULL` for a missing row, as the core expects.
-- The asset keys of the raw tables equal the dbt sources, so Dagster shows one lineage from file to mart.
+- The asset keys of the raw tables equal the dbt sources, so Dagster shows one lineage from raw table to mart.
 
 ```mermaid
 C4Container

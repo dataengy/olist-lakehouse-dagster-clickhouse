@@ -15,7 +15,7 @@ Dagster строит модели [общего ядра](https://github.com/dat
 ## Быстрый старт
 
 Нужны Docker с Compose, `make`, [`just`](https://just.systems), [`uv`](https://docs.astral.sh/uv/) и девять
-файлов CSV датасета Olist в каталоге вне репозитория.
+файлов CSV [датасета Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) в каталоге вне репозитория.
 
 ```bash
 git clone --recurse-submodules https://github.com/dataengy/olist-lakehouse-dagster-clickhouse.git

@@ -16,7 +16,7 @@
 ## Предусловия
 
 - Docker с Compose, `git`, `make`, `just`, `uv`.
-- Девять файлов CSV датасета Olist в каталоге вне репозитория.
+- Девять файлов CSV [датасета Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) в каталоге вне репозитория.
 - Свободные порты для ClickHouse (`CLICKHOUSE_HTTP_PORT`) и Dagster (`DAGSTER_PORT`).
 
 ## Конфигурация
@@ -26,7 +26,7 @@
 
 | Ключ | Что записать |
 |---|---|
-| `OLIST_DATA_DIR` | Каталог с файлами CSV |
+| `OLIST_DATA_DIR` | Каталог с файлами CSV; путь с пробелом пишется в двойных кавычках |
 | `CLICKHOUSE_PASSWORD` | Любой непустой локальный пароль |
 
 `.env` git не отслеживает. `make doctor` проверяет инструменты, сабмодуль, эти два ключа и заголовок
@@ -49,7 +49,7 @@ make materialize
 
 ## Проверка
 
-Каждый сырой ассет показывает в метаданных число загруженных строк. Числа из полного запуска выше:
+В интерфейсе каждый сырой ассет показывает в метаданных число загруженных строк. Числа из полного запуска выше:
 
 | Таблица | Строк |
 |---|---|
@@ -63,7 +63,15 @@ make materialize
 | `geolocation` | 1 000 163 |
 | `product_category_name_translation` | 71 |
 
-Ассеты dbt запускают тесты ядра: ключ каждой модели уникален и не пуст.
+`make materialize` не сохраняет историю, которую мог бы показать интерфейс: `DAGSTER_HOME` не задан. После неё
+считайте строки в ClickHouse (для этой страницы *не запускалось*; `olist_raw` — значение `OLIST_RAW_SCHEMA`):
+
+```bash
+docker compose exec clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" \
+  --param_db olist_raw --query "select name, total_rows from system.tables where database = {db:String} order by name"'
+```
+
+Ассеты dbt запускают тесты ядра на ключ каждой модели.
 
 ## Остановка и удаление
 
