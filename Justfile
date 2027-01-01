@@ -47,7 +47,9 @@ doctor:
     [ -f core/dbt/dbt_project.yml ] && ok "подмодуль core" || miss "подмодуль core — make init"
     empty=0
     for k in $(sed -nE 's/^([A-Z_]+)=.*/\1/p' .env.template | grep -v '^SHARED_'); do
-        [[ $k != POSTGRES_PASSWORD || ",$COMPOSE_PROFILES," == *,cdc,* ]] || continue  # упрощённому режиму не нужен
+        # пароль выключенной части не нужен
+        [[ $k != POSTGRES_PASSWORD || ",$COMPOSE_PROFILES," == *,cdc,* ]] || continue
+        [[ $k != METABASE_ADMIN_PASSWORD || ",$COMPOSE_PROFILES," == *,bi,* ]] || continue
         [ -n "$(printenv "$k")" ] || { miss "$k — заполните в .env (шаблон: .env.template)"; empty=1; }
     done
     [ $empty = 0 ] && ok "ключи .env"
@@ -97,6 +99,22 @@ index:
 # Контейнеры из COMPOSE_PROFILES в фоне
 up:
     docker compose up -d --wait
+    just _shared connect
+
+# Базы shared-infra входят в сеть проекта, а не наоборот: в общей сети Kafka Connect, Redpanda и Metabase,
+# которые не спрашивают пароль, были бы открыты всем её контейнерам. Сами базы при этом не перезапускаются.
+_shared action:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    network=$(docker compose config --format json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["networks"]["default"]["name"])')
+    databases=()
+    [[ ",$COMPOSE_PROFILES," == *,ch,* ]] || databases+=("$CLICKHOUSE_INTERNAL_HOST")
+    [[ ",$COMPOSE_PROFILES," == *,pg,* || ",$COMPOSE_PROFILES," != *,cdc,* ]] || databases+=("$POSTGRES_INTERNAL_HOST")
+    for c in ${databases[@]+"${databases[@]}"}; do
+        joined=$(docker inspect "$c" --format "{{{{ if index .NetworkSettings.Networks \"$network\" }}yes{{{{ end }}")
+        [[ $1 == connect && -z $joined || $1 == disconnect && -n $joined ]] || continue
+        docker network "$1" "$network" "$c"
+    done
 
 # Контейнеры в фоне, страница со ссылками, Dagster UI на переднем плане
 run: dbt-prepare index up
@@ -128,14 +146,17 @@ cdc-demo: up
 cdc-reset:
     #!/usr/bin/env bash
     set -euo pipefail
-    # нужны только базы: слот надо удалить и тогда, когда Kafka Connect или Metabase неисправны
-    docker compose up -d --wait || echo "Не все контейнеры исправны, продолжаю сброс" >&2
     # имя тома — до удаления: `down -v` здесь нельзя, он стёр бы и тома баз
     volume=$(docker compose --profile cdc config --format json | uv run python -c 'import json, sys; print(json.load(sys.stdin)["volumes"]["redpanda-data"]["name"])')
-    uv run python -m olist_dagster.cdc reset
+    # сначала остановить: зависший Kafka Connect держит слот, а работающий создал бы его снова
     docker compose --profile cdc rm --stop --force connect redpanda
+    # поднять только базы: неисправный Metabase сбросу не мешает
+    databases=$(docker compose config --services | grep -xE 'postgres|clickhouse' || true)
+    [ -z "$databases" ] || docker compose up -d --wait $databases
+    uv run python -m olist_dagster.cdc reset
     docker volume rm --force "$volume"
 
 # Остановить контейнеры проекта (тома остаются, shared-infra не затрагивается)
 stop:
+    just _shared disconnect
     docker compose --profile '*' down  # все профили: и те, что были включены до env-shared

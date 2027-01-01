@@ -103,11 +103,30 @@ def create_cdc_objects(tables: list[Table], topics: dict[str, str]) -> None:
             ch.command(statement)
 
 
-def cdc_objects_exist(tables: list[Table]) -> bool:
-    ch = client()
-    return all(
-        int(ch.command(f"EXISTS TABLE {cdc_name(kind, table.name)}")) for table in tables for kind in ("cdc", "kafka", "mv")
+def _cdc_found(tables: list[Table]) -> dict[str, str]:
+    """Quoted name → DDL of the CDC objects that exist."""
+    names = [cdc_name(kind, table.name) for table in tables for kind in ("cdc", "kafka", "mv")]
+    rows = client().query(
+        "SELECT concat('`', database, '`.`', name, '`') AS full_name, create_table_query FROM system.tables"
+        " WHERE database = {database:String} AND full_name IN {names:Array(String)}",
+        parameters={"database": env("OLIST_CDC_SCHEMA"), "names": names},
     )
+    return dict(rows.result_rows)
+
+
+def cdc_objects_exist(tables: list[Table], topics: dict[str, str]) -> bool:
+    """Whether every object is there and reads these topics, not those of an earlier stream. `topics`: as above."""
+    found = _cdc_found(tables)
+    return len(found) == 3 * len(tables) and all(
+        f"'{topics[table.name]}'" in found[cdc_name("kafka", table.name)] for table in tables
+    )
+
+
+def check_cdc_objects_are_ours(tables: list[Table]) -> None:
+    """Raise when a CDC name is taken by something this project did not create: all its own DDL has the LSN column."""
+    foreign = [name for name, ddl in _cdc_found(tables).items() if "_lsn" not in ddl]
+    if foreign:
+        raise RuntimeError(f"ClickHouse: {', '.join(foreign)} создал не этот проект; задайте другую базу в OLIST_CDC_SCHEMA")
 
 
 def drop_cdc_objects(tables: list[Table]) -> None:

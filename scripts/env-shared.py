@@ -11,7 +11,6 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-COMPOSE_FILE = "docker-compose.yml:docker-compose.shared.yml"
 LOOPBACK = "127.0.0.1"  # shared-infra publishes its ports on this address only (its compose.yml)
 
 
@@ -26,7 +25,6 @@ def shared_values(config: dict[str, str], secrets: dict[str, str]) -> dict[str, 
     clickhouse = urlsplit(secrets["SHARED_CH_HTTP_URL"])
     return {
         "COMPOSE_PROFILES": "cdc,bi",
-        "COMPOSE_FILE": COMPOSE_FILE,
         "OLIST_RAW_SCHEMA": secrets["SHARED_CH_DB"],
         "OLIST_CDC_SCHEMA": secrets["SHARED_CH_DB"],
         "CLICKHOUSE_DATABASE": secrets["SHARED_CH_DB"],
@@ -43,7 +41,6 @@ def shared_values(config: dict[str, str], secrets: dict[str, str]) -> dict[str, 
         "POSTGRES_DB": secrets["SHARED_PG_DB"],
         "POSTGRES_USER": secrets["SHARED_PG_USER"],
         "POSTGRES_PASSWORD": secrets["SHARED_PG_PASSWORD"],
-        "SHARED_NETWORK": config["SHARED_NETWORK"],
     }
 
 
@@ -61,7 +58,7 @@ def main(env_file: str, shared_dir: str, project: str) -> None:
     path, shared = Path(env_file).resolve(), Path(shared_dir)
     values = shared_values(read_env(shared / "config.env"), read_env(shared / "secrets" / f"{project}.env"))
     text = path.read_text(encoding="utf-8")
-    if f"COMPOSE_FILE={COMPOSE_FILE}" not in text:
+    if f"CLICKHOUSE_INTERNAL_HOST={values['CLICKHOUSE_INTERNAL_HOST']}\n" not in text:
         # The own Postgres volume keeps its first password: without this copy there is no way back to it.
         backup = path.with_name(".env.before-shared")
         backup.touch(mode=0o600)

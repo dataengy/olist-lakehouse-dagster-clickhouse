@@ -79,6 +79,8 @@ class World:
             rows = [1] if self.slot and not self.slot.get("lost") else []
         elif sql.startswith("DROP PUBLICATION"):
             self.publication = False
+        elif "pg_publication_tables" in sql:
+            rows = [1] if self.publication == "foreign" else []
         elif "pg_publication" in sql:
             rows = [1] if self.publication else []
         else:
@@ -97,7 +99,8 @@ def world(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", world.urlopen)
     monkeypatch.setattr(cdc.pg, "connect", lambda: world)
     monkeypatch.setattr(cdc.ch, "create_cdc_objects", lambda tables, topics: world.clickhouse.append("create"))
-    monkeypatch.setattr(cdc.ch, "cdc_objects_exist", lambda tables: world.clickhouse[-1:] == ["create"])
+    monkeypatch.setattr(cdc.ch, "cdc_objects_exist", lambda tables, topics: world.clickhouse[-1:] == ["create"])
+    monkeypatch.setattr(cdc.ch, "check_cdc_objects_are_ours", lambda tables: None)
     monkeypatch.setattr(cdc.ch, "drop_cdc_objects", lambda tables: world.clickhouse.append("drop"))
     return world
 
@@ -162,26 +165,44 @@ def test_setup_needs_kafka_connect(world):
 
 
 def test_reset_removes_everything_and_can_be_repeated(world, capsys):
-    cdc.setup()
-    capsys.readouterr()
-    cdc.reset()
-    assert (world.config, world.slot, world.publication, world.clickhouse[-1]) == (None, None, False, "drop")
-    assert "не найден" not in capsys.readouterr().out
-    cdc.reset()
-    assert capsys.readouterr().out.count("не найден") == 3
-
-
-def test_reset_without_kafka_connect_still_drops_the_slot(world, capsys):
+    """`just cdc-reset` has stopped Kafka Connect by then."""
     world.up, world.slot, world.publication = False, {"active": False}, True
     cdc.reset()
     assert (world.slot, world.publication, world.clickhouse) == (None, False, ["drop"])
-    assert "cdc-reset" in capsys.readouterr().out
+    assert "не найден" not in capsys.readouterr().out
+    cdc.reset()
+    assert capsys.readouterr().out.count("не найден") == 2
 
 
-def test_reset_fails_while_an_unreachable_worker_holds_the_slot(world):
+def test_reset_fails_while_a_worker_holds_the_slot(world):
     world.up, world.slot = False, {"active": True}
-    with pytest.raises(TimeoutError, match="olist_debezium"):
+    with pytest.raises(TimeoutError, match="olist_debezium.*just cdc-reset"):
         cdc.reset()
+
+
+def test_objects_of_others_stop_the_reset_before_it_removes_anything(world, monkeypatch):
+    world.slot, world.publication = {"active": False}, "foreign"
+    with pytest.raises(RuntimeError, match="olist_cdc"):
+        cdc.setup()
+    world.publication = True
+    ddl = {"`c`.`cdc_orders`": "CREATE TABLE c.cdc_orders (`id` String)", "`c`.`kafka_orders`": "... `__lsn` UInt64"}
+    monkeypatch.undo()
+    monkeypatch.setattr(cdc.pg, "connect", lambda: world)
+    monkeypatch.setattr(cdc.ch, "_cdc_found", lambda tables: ddl)
+    with pytest.raises(RuntimeError, match="`c`.`cdc_orders` создал не этот проект"):
+        cdc.reset()
+    assert world.slot and world.publication and not world.clickhouse
+
+
+def test_tables_that_read_the_topics_of_an_earlier_stream_do_not_count(monkeypatch):
+    monkeypatch.setenv("OLIST_CDC_SCHEMA", "c")
+    tables = cdc.keyed_tables()[:1]
+    ddl = {cdc.ch.cdc_name(kind, "orders"): "kafka_topic_list = 'olist_1.olist.orders'" for kind in ("cdc", "kafka", "mv")}
+    monkeypatch.setattr(cdc.ch, "_cdc_found", lambda tables: ddl)
+    assert cdc.ch.cdc_objects_exist(tables, {"orders": "olist_1.olist.orders"})
+    assert not cdc.ch.cdc_objects_exist(tables, {"orders": "olist_2.olist.orders"})
+    ddl.popitem()
+    assert not cdc.ch.cdc_objects_exist(tables, {"orders": "olist_1.olist.orders"})
 
 
 def test_slot_moves_while_the_tables_are_quiet_and_lost_changes_stay_an_error():

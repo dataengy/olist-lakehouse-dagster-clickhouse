@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 main = runpy.run_path(str(ROOT / "scripts" / "env-shared.py"))["main"]
 
-CONFIG = "# ports\nSHARED_NETWORK=net\nSHARED_PG_PORT=1111\nSHARED_CH_HTTP_PORT=2222\n"
+CONFIG = "# ports\nSHARED_PG_PORT=1111\nSHARED_CH_HTTP_PORT=2222\n"
 SECRETS = r"""SHARED_PG_HOST=pg
 SHARED_PG_DB=proj
 SHARED_PG_USER=proj
@@ -41,10 +41,8 @@ def test_template_becomes_the_shared_variant(tmp_path, capsys):
     assert result["POSTGRES_PASSWORD"] == r"pg\1=secret"
     assert (result["POSTGRES_PORT"], result["POSTGRES_INTERNAL_PORT"]) == ("1111", "5432")
     assert {result[k] for k in ("OLIST_RAW_SCHEMA", "OLIST_CDC_SCHEMA", "CLICKHOUSE_DATABASE")} == {"proj"}
-    # only SHARED_NETWORK is new; comments, order and the other keys stay
-    assert [line.split("=")[0] for line in first.splitlines()] == [
-        *(line.split("=")[0] for line in template.splitlines()), "SHARED_NETWORK"
-    ]  # fmt: skip
+    # comments, order and the other keys stay
+    assert [line.split("=")[0] for line in first.splitlines()] == [line.split("=")[0] for line in template.splitlines()]
     assert result["REDPANDA_IMAGE"] in template
 
     main(str(env), str(tmp_path), "proj")

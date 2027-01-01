@@ -1,7 +1,7 @@
 """Change data capture: the Debezium connector in Kafka Connect and the objects it needs in both databases.
 
     python -m olist_dagster.cdc setup   # start the stream, or repair and continue an existing one
-    python -m olist_dagster.cdc reset   # remove connector, slot, publication and ClickHouse objects
+    python -m olist_dagster.cdc reset   # remove slot, publication and ClickHouse objects; see `just cdc-reset`
 """
 
 import argparse
@@ -102,7 +102,9 @@ def _current_prefix(tables: list[Table]) -> str | None:
     with pg.connect() as conn:
         # lost: the slot fell behind max_slot_wal_keep_size and Postgres removed the log it needs
         slot = conn.execute(f"SELECT 1 {OUR_SLOT} AND wal_status <> 'lost'", [DEBEZIUM["slot.name"]]).fetchone()
-    return connector["config"]["topic.prefix"] if slot and ch.cdc_objects_exist(tables) else None
+    prefix = connector["config"]["topic.prefix"]
+    # The topics too: after a change of databases and back, the tables still read those of an earlier stream.
+    return prefix if slot and ch.cdc_objects_exist(tables, {t.name: topic(t, prefix) for t in tables}) else None
 
 
 def setup() -> dict:
@@ -118,6 +120,7 @@ def setup() -> dict:
     prefix = _current_prefix(tables)
     fresh = prefix is None
     if fresh:
+        _api("DELETE", CONNECTOR)
         reset()
         prefix = f"{DEBEZIUM['topic.prefix']}_{time.time_ns()}"
     state = register_connector(tables, prefix)
@@ -133,36 +136,30 @@ def setup() -> dict:
 
 
 def reset() -> None:
-    """Remove everything the stream created in both databases, and the connector; safe to repeat.
+    """Remove everything the stream created in both databases; safe to repeat.
 
-    Topics and Connect's own state are in the Redpanda volume, which `just cdc-reset` removes.
+    Kafka Connect must not run the connector any more. `just cdc-reset` stops it first, also when it does not answer,
+    and then removes the Redpanda volume with the topics and the connector's configuration.
     """
+    tables, schema = keyed_tables(), CONFIG["postgres"]["schema"]
     slot, publication = DEBEZIUM["slot.name"], DEBEZIUM["publication.name"]
-    try:
-        found = _api("GET", CONNECTOR)
-        _api("DELETE", CONNECTOR)
-        print(f"Коннектор {CDC['connector_name']}: {'удалён' if found else 'не найден'}")
-    except RuntimeError as error:
-        # The slot must go even so: it is what fills the disk of Postgres.
-        print(
-            f"Коннектор {CDC['connector_name']} не удалён: {error}\n"
-            "  Его настройки остались в томе Redpanda: удалите том (`just cdc-reset`) до запуска Kafka Connect,"
-            " иначе коннектор снова создаст слот."
-        )
     with pg.connect() as conn:
         conn.autocommit = True  # no open transaction while waiting
+        # before the first removal: a name may be taken by something that is not ours
+        ch.check_cdc_objects_are_ours(tables)
+        if conn.execute(
+            "SELECT 1 FROM pg_publication_tables WHERE pubname = %s AND schemaname <> %s", [publication, schema]
+        ).fetchone():
+            raise RuntimeError(f"Postgres: публикацию {publication} создал не этот проект: в ней таблицы не из схемы {schema}")
         _wait(
-            lambda: not conn.execute(
-                f"SELECT 1 {OUR_SLOT} AND active", [slot]
-            ).fetchone(),
-            f"replication slot {slot} is free; a Kafka Connect worker still reads it, stop the worker and reset again",
+            lambda: not conn.execute(f"SELECT 1 {OUR_SLOT} AND active", [slot]).fetchone(),
+            f"replication slot {slot} is free; a Kafka Connect worker still reads it: run `just cdc-reset`",
         )
         dropped = conn.execute(f"SELECT pg_drop_replication_slot(slot_name) {OUR_SLOT}", [slot]).rowcount
         print(f"Слот репликации {slot}: {'удалён' if dropped else 'не найден'}")
         found = conn.execute("SELECT 1 FROM pg_publication WHERE pubname = %s", [publication]).fetchone()
         conn.execute(f"DROP PUBLICATION IF EXISTS {pg.q(publication)}")
         print(f"Публикация {publication}: {'удалена' if found else 'не найдена'}")
-    tables = keyed_tables()
     ch.drop_cdc_objects(tables)
     print(f"Объекты CDC в ClickHouse удалены, таблиц: {len(tables)}")
 

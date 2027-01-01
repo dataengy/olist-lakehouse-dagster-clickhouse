@@ -1,6 +1,0 @@
-# Joins the project's containers to the network of an existing Postgres and ClickHouse (shared-infra).
-# Used through COMPOSE_FILE=docker-compose.yml:docker-compose.shared.yml with COMPOSE_PROFILES=cdc.
-networks:
-  default:
-    name: ${SHARED_NETWORK:?}
-    external: true
